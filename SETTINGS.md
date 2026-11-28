@@ -1,6 +1,6 @@
 # Recommended Settings (`fps.txt`)
 
-Copy any preset below into `/data/gtavi-unlockfps/fps.txt` over FTP (any omitted options are automatically filled with their defaults, so `close_fix=1` stays enabled). If `daemon=1` is enabled, changes take effect automatically the next time you restart GTAVI (no need to reload the `.elf`).
+Copy any preset below into `/data/gtavi-unlockfps/fps.txt` over FTP (any omitted options are automatically filled with their defaults, so `close_fix=1` and `weather_fix=1` stay enabled). If `daemon=1` is enabled, changes take effect automatically the next time you restart GTAVI (no need to reload the `.elf`).
 
 > **Memory limit for high `res_pct`:** With default settings, going above **`67%`** on base PS5 Fat/Slim or **`66%`** on PS5 Pro will crash the game on startup due to its built-in memory limit (even with `output_res=1440` or `1080`). To go higher (e.g. `70`–`100`), enable **`pro_highres=1`** (PS5 Pro, 4K output — see preset 4) or **`base_highres=1`** *(experimental, base PS5)* and load the payload **before** starting the game.
 
@@ -124,7 +124,7 @@ pro_highres=1
 
 ---
 
-## Experimental GPU & Memory Tweaks *(v1.16)*
+## Experimental GPU & Memory Tweaks *(v1.17)*
 
 All options below default to **`0` (off)** and can be combined with any preset above (load the payload **before** starting GTAVI):
 
@@ -143,3 +143,16 @@ site1_swapchain_cadence_120=1
 ```
 
 Set it back to `0` to leave SITE1 to the normal FPS writer on the next fresh GTAVI process launch. The override writes `B8 78 00 00 00 90` at `SITE1_RVA=0x3f73e51` after the payload's 64-byte context check. It does not force 120 Hz HDMI output, does not replace the six-site `refresh_hz=120` patch, and does not by itself establish a complete or synchronized 120 FPS path. Test only as an experimental single-site variable.
+
+
+## Weather Fix *(GTA VI PPSA38500, AppVer 01.002.001)*
+
+The payload now includes ZiZc3's seven-site Weather fix. It restores rain, storms, fog and seasonal weather for the specific **PPSA38500 AppVer 01.002.001** build. It is enabled by default:
+
+```ini
+weather_fix=1
+```
+
+Set `weather_fix=0` to disable it. The runtime patcher checks the original bytes at all seven sites before making any change, then verifies every write by reading it back. It skips the group if a site does not match the supported original bytes or if memory is already in a mixed original/patched state. If all seven replacements are already present, it recognizes the fix as already applied.
+
+This setting does not alter FPS, render resolution, or the swapchain cadence options. It is version-specific; do not assume it applies to other title IDs or game versions.
