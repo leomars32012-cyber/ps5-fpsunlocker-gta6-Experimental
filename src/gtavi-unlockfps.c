@@ -1290,12 +1290,12 @@ static void compute_resolution(void) {
     if (g_output_res == 1440) { ow = 2560u; oh = 1440u; }
     if (g_output_res == 1080) { ow = 1920u; oh = 1080u; }
 
-    h0 = (int)(oh * g_res_pct / 100u) & ~1;
+    h0 = (int)(oh * g_res_pct / 100u) & ~3;
     for (;;) {
-        /* search 0,+2,-2,+4,-4.. around the target; only downward once stepping down */
+        /* search 0,+4,-4,+8,-8.. around the target; only downward once stepping down */
         for (k = 0; k <= 40; k++) {
             int h;
-            d = step_down ? -2 * k : ((k & 1) ? k + 1 : -k);
+            d = step_down ? -4 * k : (k ? (((k + 1) / 2) * 4 * ((k & 1) ? 1 : -1)) : 0);
             h = h0 + d;
             volatile float s, fw, fh;
             uint32_t w2, h2;
@@ -1306,7 +1306,7 @@ static void compute_resolution(void) {
             fh = (float)oh * s;
             w2 = (uint32_t)fw;
             h2 = (uint32_t)fh;
-            if ((w2 & 1u) || h2 != (uint32_t)h)
+            if ((w2 & 3u) || h2 != (uint32_t)h)
                 continue;
             g_scale = s;
             g_res_w = w2;
@@ -1314,7 +1314,7 @@ static void compute_resolution(void) {
             break;
         }
         if (!g_scale) {
-            logmsg("WARN", "no even resolution near res_pct=%u; using plain scale", g_res_pct);
+            logmsg("WARN", "no mod-4 resolution near res_pct=%u; using plain scale", g_res_pct);
             g_scale = (float)g_res_pct / 100.0f;
             g_res_w = (uint32_t)((float)ow * g_scale);
             g_res_h = (uint32_t)((float)oh * g_scale);
@@ -1331,7 +1331,7 @@ static void compute_resolution(void) {
             return;
         logmsg("INFO", "%ux%u needs %u heap pages (max 0x%x); stepping down",
                g_res_w, g_res_h, g_heap_pages, HEAP_PAGES_MAX);
-        h0 = (int)g_res_h - 2;
+        h0 = (int)g_res_h - 4;
         step_down = 1;
         g_scale = 0.0f;
     }
