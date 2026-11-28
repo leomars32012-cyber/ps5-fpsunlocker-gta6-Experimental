@@ -5,17 +5,17 @@
     {
       "id": "gtavi-unlockfps",
       "name": "GTA VI FPS Unlocker",
-      "filename": "GTAVI UnlockFPS_v1.17.elf",
+      "filename": "GTAVI.UnlockFPS_v1.17.elf",
       "url": "https://github.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental/releases/download/v1.17/GTAVI.UnlockFPS_v1.17.elf",
-      "description": "Unlocks the 30 FPS cap, fixes delta-time speed, and adds customizable TAA2U/PSSR scaling, 120 Hz flip-rate support, and background daemon mode for GTA VI on PS5 & PS5 Pro.",
+      "description": "Unlocks the 30 FPS cap, fixes delta-time speed, and adds customizable TAA2U/PSSR scaling, 120 Hz flip-rate support, background daemon mode, and an optional guarded weather fix for GTA VI PPSA38500 AppVer 01.002.001.",
       "version": "v1.17",
       "last_update": "2026-11-28",
       "category": "Game Patches",
-      "checksum": "154add475bda86ba931278c39ef58aa2d43c86cd78702b6590751e68a2265fea",
+      "checksum": "6d3c71972ce73630677ed940f528597acbd172bcfa5d2569f214634b37dbff9f",
       "author": "HSgod",
       "icon_key": "gtavi-unlockfps",
-      "details_url": "https://raw.githubusercontent.com/HSgod/ps5-fpsunlocker-gta6/main/README.md",
-      "source": "https://github.com/HSgod/ps5-fpsunlocker-gta6"
+      "details_url": "https://raw.githubusercontent.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental/main/README.md",
+      "source": "https://github.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental"
     }
   ]
 }
