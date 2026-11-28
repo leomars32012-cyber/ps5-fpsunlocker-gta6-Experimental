@@ -668,8 +668,8 @@ static void load_settings(void) {
                 logmsg("INFO", "appended default refresh_hz=%u to %s", DEFAULT_REFRESH_HZ, CONF_PATH);
             }
             if (!saw_site1_swapchain_cadence_120) {
-                fprintf(f, "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\\n"
-                           "site1_swapchain_cadence_120=%u\\n",
+                fprintf(f, "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\n"
+                           "site1_swapchain_cadence_120=%u\n",
                         DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
                 logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s",
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
