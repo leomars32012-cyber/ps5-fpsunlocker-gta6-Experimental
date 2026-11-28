@@ -1,4 +1,4 @@
-/* gtavi-unlockfps.c -- one-shot runtime FPS unlock & TAA2U render scale payload
+/* gtavi-unlockfps.c -- runtime FPS unlock, render scale, and optional visual fixes
  * for Grand Theft Auto VI (PPSA38500) on a jailbroken PS5.
  *
  * What this payload does (and nothing else):
@@ -15,7 +15,8 @@
  *   - when res_pct > 0 (25..100), patches TAA2U::Update() (0x62eadc0, 18 bytes)
  *     to set the internal render scale float before TAA2U upscaling (all other
  *     graphics quality settings remain 100% stock),
- *   - restores weather variation on the supported 01.002.001 build using seven exact-byte guarded sites,
+ *   - restores weather variation on PPSA38500 AppVer 01.002.001 using exact-byte guarded sites,
+ *   - optionally removes vignette, depth of field, and lens flare on that same supported build,
  *   - uses DMAP page-table writes on FW >= 8.40 (or mdbg_copyin on older FW),
  *     verifies readback, shows PS5 notifications, writes a log, and exits.
  */
@@ -44,7 +45,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.17"
+#define TOOL_VERSION "1.18"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -76,6 +77,12 @@ static const char *const WANT_TITLE_IDS[] = {
 /* ZiZc3 Weather fix for PPSA38500 AppVer 01.002.001. Exact original bytes
  * are checked at all seven sites before any write. */
 #define DEFAULT_WEATHER_FIX 1u
+
+/* Optional ZiZc3 visual patches; exact originals are from VI-Patch 01.002.001.
+ * These are opt-in and are restricted to PPSA38500 by title ID + byte signatures. */
+#define DEFAULT_NO_VIGNETTE 0u
+#define DEFAULT_NO_DEPTH_OF_FIELD 0u
+#define DEFAULT_NO_LENS_FLARE 0u
 
 /* Optional swapchain output buffer resolution:
  * 0 = stock 4K (3840x2160), 1440 = 2560x1440, 1080 = 1920x1080 (experimental). */
@@ -396,6 +403,9 @@ static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
 static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
 static uint32_t g_weather_fix = DEFAULT_WEATHER_FIX;
+static uint32_t g_no_vignette = DEFAULT_NO_VIGNETTE;
+static uint32_t g_no_depth_of_field = DEFAULT_NO_DEPTH_OF_FIELD;
+static uint32_t g_no_lens_flare = DEFAULT_NO_LENS_FLARE;
 static uint32_t g_output_res = DEFAULT_OUTPUT_RES;
 static uint32_t g_pro_rt_half = DEFAULT_PRO_RT_HALF;
 static uint32_t g_daemon = DEFAULT_DAEMON;
@@ -488,6 +498,9 @@ static void load_settings(void) {
     int saw_refresh_hz = 0;
     int saw_site1_swapchain_cadence_120 = 0;
     int saw_weather_fix = 0;
+    int saw_no_vignette = 0;
+    int saw_no_depth_of_field = 0;
+    int saw_no_lens_flare = 0;
     int saw_output_res = 0;
     int saw_pro_rt_half = 0;
     int saw_daemon = 0;
@@ -505,6 +518,9 @@ static void load_settings(void) {
     g_refresh_hz = DEFAULT_REFRESH_HZ;
     g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
     g_weather_fix = DEFAULT_WEATHER_FIX;
+    g_no_vignette = DEFAULT_NO_VIGNETTE;
+    g_no_depth_of_field = DEFAULT_NO_DEPTH_OF_FIELD;
+    g_no_lens_flare = DEFAULT_NO_LENS_FLARE;
     g_output_res = DEFAULT_OUTPUT_RES;
     g_pro_rt_half = DEFAULT_PRO_RT_HALF;
     g_daemon = DEFAULT_DAEMON;
@@ -526,6 +542,9 @@ static void load_settings(void) {
                        "# refresh_hz: 60 = stock (default), 120 = use when forcing 120 Hz via PS Patch System\n"
                        "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\n"
                        "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\n"
+                       "# no_vignette: 0 = stock (default), 1 = remove driving/aiming vignette (PPSA38500 01.002.001)\n"
+                       "# no_depth_of_field: 0 = stock (default), 1 = disable depth of field (PPSA38500 01.002.001)\n"
+                       "# no_lens_flare: 0 = stock (default), 1 = disable lens flare (PPSA38500 01.002.001)\n"
                        "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
                        "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
                        "# daemon: 0 = one-shot (default), 1 = stay in background and re-patch on game restarts\n"
@@ -540,6 +559,9 @@ static void load_settings(void) {
                        "refresh_hz=%u\n"
                        "site1_swapchain_cadence_120=%u\n"
                        "weather_fix=%u\n"
+                       "no_vignette=%u\n"
+                       "no_depth_of_field=%u\n"
+                       "no_lens_flare=%u\n"
                        "output_res=%u\n"
                        "pro_rt_half=%u\n"
                        "daemon=%u\n"
@@ -551,6 +573,7 @@ static void load_settings(void) {
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
+                       DEFAULT_NO_VIGNETTE, DEFAULT_NO_DEPTH_OF_FIELD, DEFAULT_NO_LENS_FLARE,
                        DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
                        DEFAULT_LOW_SHADOWS, DEFAULT_LOW_VOLUMETRIC, DEFAULT_BASE_HIGHRES);
@@ -594,6 +617,18 @@ static void load_settings(void) {
             saw_weather_fix = 1;
             if (v == 0 || v == 1) g_weather_fix = (uint32_t)v;
             else logmsg("WARN", "ignoring weather_fix=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "no_vignette", 11)) {
+            saw_no_vignette = 1;
+            if (v == 0 || v == 1) g_no_vignette = (uint32_t)v;
+            else logmsg("WARN", "ignoring no_vignette=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "no_depth_of_field", 17)) {
+            saw_no_depth_of_field = 1;
+            if (v == 0 || v == 1) g_no_depth_of_field = (uint32_t)v;
+            else logmsg("WARN", "ignoring no_depth_of_field=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "no_lens_flare", 13)) {
+            saw_no_lens_flare = 1;
+            if (v == 0 || v == 1) g_no_lens_flare = (uint32_t)v;
+            else logmsg("WARN", "ignoring no_lens_flare=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "output_res", 10)) {
             saw_output_res = 1;
             if (v == 0 || v == 1080 || v == 1440) {
@@ -663,7 +698,8 @@ static void load_settings(void) {
     fclose(f);
 
     if (!saw_res_pct || !saw_refresh_hz || !saw_site1_swapchain_cadence_120 ||
-        !saw_weather_fix || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
+        !saw_weather_fix || !saw_no_vignette || !saw_no_depth_of_field ||
+        !saw_no_lens_flare || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_low_volumetric || !saw_base_highres) {
         f = fopen(CONF_PATH, "a");
@@ -694,6 +730,21 @@ static void load_settings(void) {
                 fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\\n"
                            "weather_fix=%u\\n", DEFAULT_WEATHER_FIX);
                 logmsg("INFO", "appended default weather_fix=%u to %s", DEFAULT_WEATHER_FIX, CONF_PATH);
+            }
+            if (!saw_no_vignette) {
+                fprintf(f, "# no_vignette: 0 = stock (default), 1 = remove driving/aiming vignette (PPSA38500 01.002.001)\n"
+                           "no_vignette=%u\n", DEFAULT_NO_VIGNETTE);
+                logmsg("INFO", "appended default no_vignette=%u to %s", DEFAULT_NO_VIGNETTE, CONF_PATH);
+            }
+            if (!saw_no_depth_of_field) {
+                fprintf(f, "# no_depth_of_field: 0 = stock (default), 1 = disable depth of field (PPSA38500 01.002.001)\n"
+                           "no_depth_of_field=%u\n", DEFAULT_NO_DEPTH_OF_FIELD);
+                logmsg("INFO", "appended default no_depth_of_field=%u to %s", DEFAULT_NO_DEPTH_OF_FIELD, CONF_PATH);
+            }
+            if (!saw_no_lens_flare) {
+                fprintf(f, "# no_lens_flare: 0 = stock (default), 1 = disable lens flare (PPSA38500 01.002.001)\n"
+                           "no_lens_flare=%u\n", DEFAULT_NO_LENS_FLARE);
+                logmsg("INFO", "appended default no_lens_flare=%u to %s", DEFAULT_NO_LENS_FLARE, CONF_PATH);
             }
             if (!saw_output_res) {
                 fprintf(f, "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
@@ -941,15 +992,14 @@ static int apply_site(uint32_t pid, uint64_t base, const struct patch_site *s,
 
 /* Update live RAM globals so both the FPS unlock and normal 1.0x game speed
  * (fwTimer min delta-time floor) take effect immediately, even mid-session. */
-/* Weather fix by ZiZc3 (VI-Patch, PPSA38500 v01.002.001).
- * RVAs and exact original/replacement bytes are from src/patches.h, which
- * records originals from the 01.002.001 dump. Keep the source table order. */
+/* Exact-byte groups from ZiZc3/VI-Patch src/patches.h and PPSA38500.xml.
+ * All are for PPSA38500 AppVer 01.002.001. RVAs are eboot module RVAs. */
 struct exact_patch_site {
     const char *name;
     uint32_t rva;
     uint8_t len;
-    uint8_t original[9];
-    uint8_t patch[9];
+    uint8_t original[24];
+    uint8_t patch[24];
 };
 
 static const struct exact_patch_site WEATHER_FIX_SITES[] = {
@@ -973,18 +1023,20 @@ static const struct exact_patch_site WEATHER_FIX_SITES[] = {
 /* Preflight the complete group before writing. All seven sites must be
  * original, or all seven must already contain the replacement. Unknown or
  * mixed state is refused; this prevents blind writes and partial re-patching. */
-static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
-    const size_t n = sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]);
-    uint8_t cur[9];
+static int apply_exact_patch_group(uint32_t pid, uint64_t base,
+                                   const struct exact_patch_site *sites, size_t n,
+                                   const char *group_name, int *already_active) {
+    uint8_t cur[24];
     size_t i;
     int all_original = 1;
     int all_patched = 1;
 
     *already_active = 0;
     for (i = 0; i < n; i++) {
-        const struct exact_patch_site *site = &WEATHER_FIX_SITES[i];
-        if (proc_read(pid, base + site->rva, cur, site->len)) {
-            logmsg("WARN", "weather_fix: read failed at RVA 0x%x", site->rva);
+        const struct exact_patch_site *site = &sites[i];
+        if (!site->len || (size_t)site->len > sizeof(cur) ||
+            proc_read(pid, base + site->rva, cur, site->len)) {
+            logmsg("WARN", "%s: read failed at RVA 0x%x", group_name, site->rva);
             return -1;
         }
         if (!memcmp(cur, site->original, site->len)) {
@@ -992,37 +1044,71 @@ static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
         } else if (!memcmp(cur, site->patch, site->len)) {
             all_original = 0;
         } else {
-            logmsg("WARN", "weather_fix: byte signature mismatch at %s (RVA 0x%x); group skipped",
-                   site->name, site->rva);
+            logmsg("WARN", "%s: byte signature mismatch at %s (RVA 0x%x); group skipped",
+                   group_name, site->name, site->rva);
             return -1;
         }
     }
 
     if (all_patched) {
         *already_active = 1;
-        logmsg("OK", "weather_fix: all seven 01.002.001 sites already patched");
+        logmsg("OK", "%s: all %u sites already patched", group_name, (unsigned)n);
         return 0;
     }
     if (!all_original) {
-        logmsg("WARN", "weather_fix: mixed original/patched state; group skipped without writes");
+        logmsg("WARN", "%s: mixed original/patched state; group skipped without writes",
+               group_name);
         return -1;
     }
 
     for (i = 0; i < n; i++) {
-        const struct exact_patch_site *site = &WEATHER_FIX_SITES[i];
+        const struct exact_patch_site *site = &sites[i];
         if (proc_write(pid, base + site->rva, site->patch, site->len)) {
-            logmsg("WARN", "weather_fix: write failed at %s (RVA 0x%x)", site->name, site->rva);
+            logmsg("WARN", "%s: write failed at %s (RVA 0x%x)",
+                   group_name, site->name, site->rva);
             return -1;
         }
         if (proc_read(pid, base + site->rva, cur, site->len) ||
             memcmp(cur, site->patch, site->len)) {
-            logmsg("WARN", "weather_fix: readback failed at %s (RVA 0x%x)", site->name, site->rva);
+            logmsg("WARN", "%s: readback failed at %s (RVA 0x%x)",
+                   group_name, site->name, site->rva);
             return -1;
         }
-        logmsg("OK", "weather_fix: patched %s at RVA 0x%x", site->name, site->rva);
+        logmsg("OK", "%s: patched %s at RVA 0x%x", group_name, site->name, site->rva);
     }
-    logmsg("OK", "weather_fix: all seven 01.002.001 sites applied");
+    logmsg("OK", "%s: all %u sites applied", group_name, (unsigned)n);
     return 0;
+}
+
+static const struct exact_patch_site NO_VIGNETTE_SITES[] = {
+    { "no_vignette_0e722af", 0x00a722afu, 6u,
+      {0x0f,0x85,0xa3,0x00,0x00,0x00}, {0xe9,0xa4,0x00,0x00,0x00,0x90} },
+    { "no_vignette_0e724cd", 0x00a724cdu, 6u,
+      {0x0f,0x85,0x30,0x01,0x00,0x00}, {0xe9,0x31,0x01,0x00,0x00,0x90} }
+};
+
+static const struct exact_patch_site NO_DEPTH_OF_FIELD_SITES[] = {
+    { "no_depth_of_field_044252bb", 0x040252bbu, 1u,
+      {0x02}, {0x00} }
+};
+
+/* Upstream notes the selected timecycle slot is shared by lens-flare/bloom values. */
+static const struct exact_patch_site NO_LENS_FLARE_SITES[] = {
+    { "no_lens_flare_0e727e9", 0x00a727e9u, 23u,
+      {0xc4,0xc1,0x7a,0x10,0x86,0xf4,0x01,0x00,0x00,0xc5,0xf0,0x57,0xc9,
+       0xc5,0xf8,0x2e,0xc1,0x0f,0x87,0xec,0x07,0x00,0x00},
+      {0xc5,0xfa,0x10,0x05,0x77,0xa3,0x45,0x09,0xe9,0xf6,0x07,0x00,0x00,
+       0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90} },
+    { "no_lens_flare_0e72ff4", 0x00a72ff4u, 4u,
+      {0x2c,0x5e,0x92,0x4b}, {0x94,0xad,0xe9,0x17} },
+    { "no_lens_flare_0e7300e", 0x00a7300eu, 4u,
+      {0x2c,0x5e,0x92,0x4b}, {0x94,0xad,0xe9,0x17} }
+};
+
+static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
+    return apply_exact_patch_group(pid, base, WEATHER_FIX_SITES,
+        sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]),
+        "weather_fix", already_active);
 }
 
 static void update_live_globals(uint32_t pid, uint64_t base) {
@@ -1162,6 +1248,12 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", SITE1 cadence 120");
     if (g_weather_fix)
         len += (size_t)snprintf(buf + len, sz - len, ", Weather");
+    if (g_no_vignette)
+        len += (size_t)snprintf(buf + len, sz - len, ", NoVignette");
+    if (g_no_depth_of_field)
+        len += (size_t)snprintf(buf + len, sz - len, ", NoDOF");
+    if (g_no_lens_flare)
+        len += (size_t)snprintf(buf + len, sz - len, ", NoLensFlare");
     if (g_output_res == 1440 || g_output_res == 1080)
         len += (size_t)snprintf(buf + len, sz - len, ", Out %up", g_output_res);
     if (g_pro_rt_half)
@@ -1610,8 +1702,9 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int hz_alr = 0, out_alr = 0, rt_half_alr = 0;
     int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_vol_alr = 0;
     int site1_cadence_alr = 0, weather_alr = 0;
+    int vignette_alr = 0, depth_of_field_alr = 0, lens_flare_alr = 0;
     unsigned long found_ms = elapsed_ms();
-    char flags[128];
+    char flags[192];
     int match;
 
     logmsg("OK", "found %s pid %u%s, verifying eboot...", titleid, pid,
@@ -1716,6 +1809,25 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
+    if (g_no_vignette || g_no_depth_of_field || g_no_lens_flare) {
+        if (strcmp(titleid, "PPSA38500")) {
+            logmsg("INFO", "visual fixes skipped: upstream XML targets PPSA38500 only");
+        } else {
+            if (g_no_vignette && apply_exact_patch_group(pid, base, NO_VIGNETTE_SITES,
+                    sizeof(NO_VIGNETTE_SITES) / sizeof(NO_VIGNETTE_SITES[0]),
+                    "no_vignette", &vignette_alr))
+                logmsg("WARN", "no_vignette not applied; exact AppVer 01.002.001 bytes are required");
+            if (g_no_depth_of_field && apply_exact_patch_group(pid, base, NO_DEPTH_OF_FIELD_SITES,
+                    sizeof(NO_DEPTH_OF_FIELD_SITES) / sizeof(NO_DEPTH_OF_FIELD_SITES[0]),
+                    "no_depth_of_field", &depth_of_field_alr))
+                logmsg("WARN", "no_depth_of_field not applied; exact AppVer 01.002.001 bytes are required");
+            if (g_no_lens_flare && apply_exact_patch_group(pid, base, NO_LENS_FLARE_SITES,
+                    sizeof(NO_LENS_FLARE_SITES) / sizeof(NO_LENS_FLARE_SITES[0]),
+                    "no_lens_flare", &lens_flare_alr))
+                logmsg("WARN", "no_lens_flare not applied; exact AppVer 01.002.001 bytes are required");
+        }
+    }
+
     if (apply_site(pid, base, &b->fps[0], &already1) ||
         apply_site(pid, base, &b->fps[1], &already2)) {
         notify("write failed. Restart GTAVI and check %s", LOG_PATH);
@@ -1764,6 +1876,9 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     format_opt_flags(flags, sizeof(flags));
     if (already1 && already2 && (!g_site1_swapchain_cadence_120 || site1_cadence_alr) &&
         (!g_weather_fix || weather_alr) &&
+        (!g_no_vignette || vignette_alr) &&
+        (!g_no_depth_of_field || depth_of_field_alr) &&
+        (!g_no_lens_flare || lens_flare_alr) &&
         (!g_res_pct || taa2u_alr) &&
         (g_refresh_hz != 120 || hz_alr) && (!g_output_res || out_alr) &&
         (!g_pro_rt_half || rt_half_alr) && (!g_close_fix || close_alr) &&
@@ -1811,6 +1926,8 @@ int main(void) {
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
+    logmsg("INFO", "visual settings: weather_fix=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
+           g_weather_fix, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
 #ifndef HOST_TEST
     logmsg("INFO", "console firmware %x.%02x", kernel_get_fw_version() >> 24,
            (kernel_get_fw_version() >> 16) & 0xff);
@@ -1891,6 +2008,8 @@ int main(void) {
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
+                logmsg("INFO", "visual settings reloaded: weather_fix=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
+                       g_weather_fix, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
             }
             /* Freeze GTAVI before boot-time heap/settings init; always resumed below. */
             freeze_req = need_early_freeze();
