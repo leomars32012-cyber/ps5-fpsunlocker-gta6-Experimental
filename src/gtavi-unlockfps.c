@@ -864,7 +864,7 @@ static void load_settings(void) {
         !saw_weather_fix || !saw_no_vignette || !saw_no_depth_of_field ||
         !saw_no_lens_flare || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
-        !saw_motion_blur || !saw_low_shadows || !saw_low_reflections ||
+        !saw_motion_blur || !saw_low_reflections ||
         !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh || !saw_base_highres) {
         f = fopen(CONF_PATH, "a");
         if (f) {
@@ -891,8 +891,8 @@ static void load_settings(void) {
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
             }
             if (!saw_weather_fix) {
-                fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\\n"
-                           "weather_fix=%u\\n", DEFAULT_WEATHER_FIX);
+                fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\n"
+                           "weather_fix=%u\n", DEFAULT_WEATHER_FIX);
                 logmsg("INFO", "appended default weather_fix=%u to %s", DEFAULT_WEATHER_FIX, CONF_PATH);
             }
             if (!saw_no_vignette) {
@@ -916,7 +916,7 @@ static void load_settings(void) {
                 logmsg("INFO", "appended default output_res=%u to %s", DEFAULT_OUTPUT_RES, CONF_PATH);
             }
             if (!saw_pro_rt_half) {
-                fprintf(f, "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
+                fprintf(f, "# pro_rt_half: 0 = stock (default), 1 = force Pro GlobalIlluminationQuality Tier 0 at all four readers (experimental)\n"
                            "pro_rt_half=%u\n", DEFAULT_PRO_RT_HALF);
                 logmsg("INFO", "appended default pro_rt_half=%u to %s", DEFAULT_PRO_RT_HALF, CONF_PATH);
             }
@@ -1398,15 +1398,30 @@ static int apply_site_group(uint32_t pid, uint64_t base,
                             const char *group_name, int *all_already) {
     unsigned i;
     int all_alr = 1;
-    int any_already = 0;
 
+    /* Fail closed: validate every context and every target byte before writing
+     * any member. A target must be either its exact original bytes or the exact
+     * patch bytes. This also makes mixed clean/already-patched groups safe. */
     for (i = 0; i < n; i++) {
-        if (is_site_patched(pid, base, &sites[i])) {
-            any_already = 1;
-        } else {
-            all_alr = 0;
+        uint8_t cur[24];
+        if (verify_site(pid, base, &sites[i]) != 1) {
+            logmsg("WARN", "%s context mismatch (%s)", group_name, sites[i].name);
+            return 0;
         }
+        if (proc_read(pid, base + sites[i].rva, cur, sites[i].len)) {
+            logmsg("WARN", "%s target read failed (%s)", group_name, sites[i].name);
+            return 0;
+        }
+        if (!memcmp(cur, sites[i].patch, sites[i].len))
+            continue;
+        if (memcmp(cur, sites[i].ctx + CTX_OFF, sites[i].len)) {
+            logmsg("WARN", "%s target bytes are neither original nor patched (%s)",
+                   group_name, sites[i].name);
+            return 0;
+        }
+        all_alr = 0;
     }
+
     if (all_alr) {
         for (i = 0; i < n; i++)
             logmsg("OK", "%s already patched at 0x%llx", sites[i].name,
@@ -1414,14 +1429,7 @@ static int apply_site_group(uint32_t pid, uint64_t base,
         *all_already = 1;
         return 1;
     }
-    if (!any_already) {
-        for (i = 0; i < n; i++) {
-            if (verify_site(pid, base, &sites[i]) != 1) {
-                logmsg("WARN", "%s context mismatch (%s)", group_name, sites[i].name);
-                return 0;
-            }
-        }
-    }
+
     for (i = 0; i < n; i++) {
         int dummy = 0;
         if (apply_site(pid, base, &sites[i], &dummy)) {
@@ -2195,8 +2203,14 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_res_pct || taa2u_alr) &&
         (g_refresh_hz != 120 || hz_alr) && (!g_output_res || out_alr) &&
         (!g_pro_rt_half || rt_half_alr) && (!g_close_fix || close_alr) &&
-        (!g_pro_taa2u || pro_taa2u_alr) && (!g_low_shadows || low_shad_alr) &&
-        (!g_low_volumetric || low_vol_alr)) {
+        (!g_pro_taa2u || pro_taa2u_alr) &&
+        (!g_low_shadows || low_shad_alr) &&
+        (g_low_shadows < 2 || low_shad2_alr) &&
+        (g_low_shadows < 3 || rt_shad_alr) &&
+        (!g_low_reflections || low_refl_alr) &&
+        (!g_low_volumetric || low_vol_alr) &&
+        (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
+        (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
         notify("already active (Res %u%%%s).", g_res_pct, flags);
     } else if (taa2u_applied) {
         notify("FPS Unlocked, Res %u%%%s", g_res_pct, flags);
