@@ -68,7 +68,7 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 | **`no_depth_of_field`** | `0` / `1` | `0` | *(PPSA38500 `01.002.001` only)* Disables depth of field using the upstream one-byte change, with exact original-byte check and readback. |
 | **`no_lens_flare`** | `0` / `1` | `0` | *(PPSA38500 `01.002.001` only)* Applies the upstream three-site lens-flare patch with exact original-byte checks and readback. The upstream patch source notes its timecycle slot is shared with a bloom setting; confirm the visual scope in-game. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |
-| **`pro_rt_half`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Lowers Ray-Traced Reflections on PS5 Pro to base PS5 resolution for higher FPS while keeping PSSR and normal water. |
+| **`pro_rt_half`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Forces the GlobalIlluminationQuality tier to 0 at all four reader sites, reducing RT/GI workload while keeping PSSR and normal ocean water. |
 | **`pro_highres`** | `0` / `1` | `0` | *(PS5 Pro, 4K output)* Expands PS5 Pro video memory at startup so you can use `res_pct` above `66` (up to `90` / native 4K) without crashing. |
 | **`close_fix`** | `0` / `1` | `1` | Prevents the **`CE-108255-1`** error popup when closing the game (`1` = enabled by default). |
 | **`pro_taa2u`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Uses standard TAA upscaling instead of PSSR on PS5 Pro — can improve FPS or reduce shimmering on trees/foliage. |
