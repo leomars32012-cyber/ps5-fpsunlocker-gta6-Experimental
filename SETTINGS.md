@@ -110,6 +110,29 @@ pro_highres=1
 
 ---
 
+## 120 Hz, 40 FPS & VRR Note
+
+- **Locked 40 FPS (`fps=40`, `refresh_hz=120`) does not require VRR:** On a forced 120 Hz signal, GTAVI uses a hardware `120 / 3` divider (`25.0 ms` per frame). As long as the selected settings sustain 40 FPS, frame pacing remains evenly divided even without VRR.
+- **PS5 VRR range is approximately `48–120 Hz`:** GTAVI does not provide native low-frame-rate compensation below 48 FPS. For VRR to smooth fluctuations continuously, use `fps=60` with settings that keep gameplay above 48 FPS (for example `res_pct=50` plus optional `low_shadows`, `low_volumetric`, `lod_scale`, or `pro_rt_half=1` on PS5 Pro).
+
+---
+
+## Approximate FPS Benchmarks
+
+These are approximate community-reported ranges, not guaranteed results. FPS varies significantly by location, scene complexity, game version, and console cooling:
+
+| Console | Settings Summary | Typical FPS | Notes |
+| --- | --- | --- | --- |
+| **PS5 Fat / Slim** | `fps=30`, `res_pct=50`, `output_res=0` | **Locked 30** | Lower internal resolution can reduce stock 30 FPS dips. |
+| **PS5 Fat / Slim** | `fps=40`, `res_pct=50`–`55`, `refresh_hz=120` | **Locked 40** | Requires forced 120 Hz; `low_shadows=2` or `low_volumetric=1` may help in dense city scenes. |
+| **PS5 Fat / Slim** | `fps=60`, `res_pct=50`, `output_res=0` | **~44–55+** | Add `low_shadows=2/3`, `low_volumetric=1`, or `lod_scale=80` to improve lows. |
+| **PS5 Fat / Slim** | `fps=60`, `res_pct=80`, `output_res=1440`, `base_highres=1` | **~26** | GPU-bound; `res_pct=75` is the more practical high-resolution target. |
+| **PS5 Pro** | `fps=60`, `res_pct=55`, `output_res=0` | **~50–60** | Recommended PSSR 4K balance. |
+| **PS5 Pro** | `fps=60`, `res_pct=50`, `pro_rt_half=1` | **~55–60** | Reported smoother 60 FPS behavior; verify your own scenes. |
+| **PS5 Pro** | `fps=40`, `res_pct=60`–`80`, `refresh_hz=120`, `pro_highres=1` | **Locked 40** | High-resolution mode; settings above 80% may reduce headroom. |
+
+---
+
 ## Combining `output_res` with `res_pct`
 
 `res_pct` always scales relative to **`output_res`**. With default settings, keep `res_pct` at **`0` or `<= 67`** on base PS5 and **`0` or `<= 66`** on PS5 Pro (higher values require `pro_highres=1` on PS5 Pro at 4K, or experimental `base_highres=1` on base PS5):
