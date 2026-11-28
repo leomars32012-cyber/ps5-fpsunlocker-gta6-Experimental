@@ -634,7 +634,7 @@ static void load_settings(void) {
     }
     fclose(f);
 
-    if (!saw_res_pct || !saw_refresh_hz || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
+    if (!saw_res_pct || !saw_refresh_hz || !saw_site1_swapchain_cadence_120 || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_low_volumetric || !saw_base_highres) {
         f = fopen(CONF_PATH, "a");
@@ -653,6 +653,12 @@ static void load_settings(void) {
                 fprintf(f, "# refresh_hz: 60 = stock (default), 120 = use when forcing 120 Hz via PS Patch System\n"
                            "refresh_hz=%u\n", DEFAULT_REFRESH_HZ);
                 logmsg("INFO", "appended default refresh_hz=%u to %s", DEFAULT_REFRESH_HZ, CONF_PATH);
+            }
+            if (!saw_site1_swapchain_cadence_120) {
+                fprintf(f, "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\\n"
+                           "site1_swapchain_cadence_120=%u\\n", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
+                logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s",
+                       DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
             }
             if (!saw_output_res) {
                 fprintf(f, "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
@@ -964,6 +970,7 @@ static int finish(int code) {
 
 struct patch_bundle {
     struct patch_site fps[2];
+    struct patch_site site1_swapchain_cadence_120;
     struct patch_site timestep;
     struct patch_site timestep2;
     struct patch_site taa2u;
@@ -1119,6 +1126,16 @@ static void compute_resolution(void) {
 static void build_patches(struct patch_bundle *b) {
     memset(b, 0, sizeof(*b));
     compute_resolution();
+
+    /* Experimental isolated SITE1 immediate override. It shares an RVA with
+     * fps[0] but is only selected when its independent setting is enabled. */
+    b->site1_swapchain_cadence_120.name = "SITE1_SwapchainCadence_120";
+    b->site1_swapchain_cadence_120.rva = SITE1_RVA;
+    b->site1_swapchain_cadence_120.len = SITE1_LEN;
+    b->site1_swapchain_cadence_120.ctx = SITE1_CTX;
+    b->site1_swapchain_cadence_120.patch[0] = 0xb8;
+    put32le(b->site1_swapchain_cadence_120.patch + 1, 120u);
+    b->site1_swapchain_cadence_120.patch[5] = 0x90;
 
     /* FPS cap writers:
      *   Site 1 (6B): mov eax, <fps>; nop          -> b8 <imm32> 90
@@ -1567,6 +1584,16 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
+    if (g_site1_swapchain_cadence_120) {
+        int site1_cadence_alr = 0;
+        if (verify_site(pid, base, &b->site1_swapchain_cadence_120) != 1) {
+            logmsg("WARN", "SITE1_SwapchainCadence_120 context mismatch; override skipped");
+        } else if (apply_site(pid, base, &b->site1_swapchain_cadence_120,
+                              &site1_cadence_alr)) {
+            logmsg("WARN", "SITE1_SwapchainCadence_120 write failed");
+        }
+    }
+
     if (apply_site(pid, base, &b->fps[0], &already1) ||
         apply_site(pid, base, &b->fps[1], &already2)) {
         notify("write failed. Restart GTAVI and check %s", LOG_PATH);
@@ -1646,8 +1673,9 @@ int main(void) {
     }
     log_open();
     load_settings();
-    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_output_res, g_pro_rt_half,
+    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120,
+           g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
 #ifndef HOST_TEST
@@ -1725,8 +1753,9 @@ int main(void) {
             if (!first_session) {
                 load_settings();
                 build_patches(&patches);
-                logmsg("INFO", "reloaded settings for new launch (fps=%u, res_pct=%u%%, refresh_hz=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-                       g_target_fps, g_res_pct, g_refresh_hz, g_output_res, g_pro_rt_half,
+                logmsg("INFO", "reloaded settings for new launch (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+                       g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120,
+           g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
             }
