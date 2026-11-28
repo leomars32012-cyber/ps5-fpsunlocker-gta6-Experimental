@@ -1,25 +1,24 @@
 /* Main-branch v1.18 release-asset restoration trigger; no runtime effect. */
-/* gtavi-unlockfps.c -- runtime FPS unlock, render scale, and optional visual fixes
- * for Grand Theft Auto VI (PPSA38500) on a jailbroken PS5.
+/* gtavi-unlockfps.c -- runtime FPS unlocker, resolution scaler, and optional
+ * performance / visual patcher for Grand Theft Auto VI
+ * (PPSA01547 / PPSA29660 / PPSA38500) on jailbroken PS5 / PS5 Pro.
  *
- * What this payload does (and nothing else):
- *   - loads settings from /data/gtavi-unlockfps/fps.txt (defaults: fps=60,
- *     res_pct=50 [1080p internal on 4K via TAA2U]; stock PS5 is 67% / 1440p),
- *   - waits up to 10 minutes for PPSA38500 (eboot.bin) to start without
- *     touching memory of any other app or system process,
- *   - resolves eboot.bin's ASLR base address and verifies 64 bytes of context
- *     around each target site before writing anything,
- *   - unlocks the 30 FPS cap (0x3f73e51, 0x40d2be1) and updates live
- *     g_TargetFrameTimeUs / g_RequestedFrameLock globals in RAM,
- *   - fixes game speed-up above 30 FPS by lowering fwTimer's minimum delta-time
- *     floor from 1/30s to 1ms (0x3f73ecd, 0xabab49c, 0xabab4a0),
- *   - when res_pct > 0 (25..100), patches TAA2U::Update() (0x62eadc0, 18 bytes)
- *     to set the internal render scale float before TAA2U upscaling (all other
- *     graphics quality settings remain 100% stock),
- *   - restores weather variation on PPSA38500 AppVer 01.002.001 using exact-byte guarded sites,
- *   - optionally removes vignette, depth of field, and lens flare on that same supported build,
+ * What this payload does:
+ *   - loads fps.txt settings and watches only supported GTAVI eboot.bin processes,
+ *     without touching memory of other apps or system processes,
+ *   - resolves the eboot ASLR base and verifies 64 bytes of context at patch sites,
+ *   - unlocks the 30 FPS cap, corrects fwTimer's delta-time floor to 1/3000s,
+ *     and updates the live frame-time / frame-lock globals,
+ *   - scales TAA2U (PS5) and PSSR (PS5 Pro), aligning internal dimensions to
+ *     multiples of four to avoid reflection-buffer edge artefacts,
+ *   - supports guarded boot-time options: 120 Hz, output resolution, Pro RT/GI
+ *     quality, Pro TAA2U, motion blur, shadows 1-3, reflections, volumetrics,
+ *     draw distance, BVH quality, and dynamic Base / Pro heap expansion,
+ *   - retains the Experimental fork's guarded weather restoration and optional
+ *     no-vignette, no-depth-of-field, no-lens-flare patches for PPSA38500
+ *     AppVer 01.002.001, plus the independent SITE1 cadence override,
  *   - uses DMAP page-table writes on FW >= 8.40 (or mdbg_copyin on older FW),
- *     verifies readback, shows PS5 notifications, writes a log, and exits.
+ *     verifies patch readback, logs activity, and supports daemon mode.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -89,8 +88,8 @@ static const char *const WANT_TITLE_IDS[] = {
  * 0 = stock 4K (3840x2160), 1440 = 2560x1440, 1080 = 1920x1080 (experimental). */
 #define DEFAULT_OUTPUT_RES  0u
 
-/* Experimental PS5 Pro Half-Res RT Reflections (lowers Tier 3 -> base PS5 Tier 0):
- * 0 = stock (default), 1 = half-res RT Reflections on PS5 Pro. */
+/* Experimental PS5 Pro GlobalIlluminationQuality override:
+ * 0 = stock (default), 1 = force Tier 0 across all four readers to reduce RT/GI load. */
 #define DEFAULT_PRO_RT_HALF 0u
 
 /* Background daemon mode:
@@ -122,28 +121,42 @@ static const uint32_t POOL_RVAS[10] = {
 };
 
 /* Base PS5 experimental heap expansion (base_highres=1):
- * Raises Base PS5 transient render heap 0x2d80 (728 MB) -> 0x3800 (896 MB, fits stock 0x4000
- * page array without relocation) and Base PS5 heap #2 (0x9d65728) by +256 MB, shrinking the
- * shared main pool by the same total (+424 MB). */
+ * Dynamically scales Base PS5 transient render heap (stock 0x2d80 = 728 MB) and Base PS5
+ * heap #2 (0x9d65728, stock 2718 MB), shrinking the shared main pool by the same total:
+ *   res_pct <= 75: 0x3800 (896 MB, +168 MB) + heap #2 +256 MB (confirmed on 1440p + 75%)
+ *   res_pct >  75: 0x4000 (1024 MB, +296 MB, fits stock 0x4000 array) + heap #2 +512 MB */
 #define DEFAULT_BASE_HIGHRES  0u
 #define BASE_HEAP_PAGES_RVA   0x3e0fb76u /* imm32 of 'mov ebx, 0x2d80' (Base PS5 pages)  */
 #define BASE_HEAP_PAGES_STOCK 0x2d80u
-#define BASE_HEAP_PAGES_NEW   0x3800u    /* 896 MB (<= HEAP_PAGES_ARRAY = 0x4000)        */
+#define BASE_HEAP_PAGES_MED   0x3800u    /* 896 MB  (res_pct <= 75)                      */
+#define BASE_HEAP_PAGES_HI    0x4000u    /* 1024 MB (res_pct > 75, <= HEAP_PAGES_ARRAY)  */
 #define BASE_HEAP2_RVA        0x9d65728u /* Base PS5 row of per-platform heap table, #2  */
 #define BASE_HEAP2_STOCK      0xa9e00000ull /* 2718 MB */
-#define BASE_HEAP2_ADD        0x10000000ull /* +256 MB */
+#define BASE_HEAP2_ADD_MED    0x10000000ull /* +256 MB */
+#define BASE_HEAP2_ADD_HI     0x20000000ull /* +512 MB */
 
 /* Close-game CE-108255-1 fix (close_fix=1, default ON):
  * Full bypass of the synchronous SAVEDATAA00 / SPACECHECK00.dat probe at 0x65742c0. */
 #define DEFAULT_CLOSE_FIX      1u
 
-/* Experimental GPU / upscaler performance tweaks (all default 0 / OFF):
- *   pro_taa2u=1      : PS5 Pro uses TAA2U instead of PSSR (clears PSSR capability bit 0x10)
- *   low_shadows=1    : forces Shadow Map resolution tier 1 (1280) in ApplySettings
- *   low_volumetric=1 : forces volumetric/reflection map 128 (7 mips) instead of 256 (8 mips) */
-#define DEFAULT_PRO_TAA2U      0u
-#define DEFAULT_LOW_SHADOWS    0u
-#define DEFAULT_LOW_VOLUMETRIC 0u
+/* Motion blur toggle (motion_blur=1 stock default, 0 = off): */
+#define DEFAULT_MOTION_BLUR    1u
+
+/* Experimental GPU / CPU / upscaler performance tweaks (all default 0 / OFF):
+ *   pro_taa2u=1       : PS5 Pro uses TAA2U instead of PSSR (clears PSSR bit 0x10)
+ *   low_shadows=1|2   : 1 = Shadow Map Tier 1 (1280), 2 = + Soft Shadows filter 12 -> 2
+ *   low_reflections=1 : ReflectionQuality map 256 (8 mips) -> 128 (7 mips)
+ *   low_volumetric=1  : VolumetricsRaymarch + VolumetricsLighting -> Tier 0 (low)
+ *   lod_scale=50..100 : LodScale draw distance % (0 = stock, 50..100 = 0.50x..1.00x)
+ *   low_bvh=1         : BvhQuality -> Tier 0 (lighter RT acceleration structure) */
+#define DEFAULT_PRO_TAA2U       0u
+#define DEFAULT_LOW_SHADOWS     0u
+#define DEFAULT_LOW_REFLECTIONS 0u
+#define DEFAULT_LOW_VOLUMETRIC  0u
+#define DEFAULT_LOD_SCALE       0u
+#define MIN_LOD_SCALE           50u
+#define MAX_LOD_SCALE           100u
+#define DEFAULT_LOW_BVH         0u
 
 /* RVAs relative to eboot.bin map base (vaddr 0x0 in ELF PHDR 0). */
 #define SITE1_RVA       0x3f73e51u /* mov eax, dword ptr [rbx + 0xe1c]  (6 bytes)  */
@@ -172,6 +185,12 @@ static const uint32_t POOL_RVAS[10] = {
 /* PS5 Pro RT Reflections quality tier load (0x9dca910 table): */
 #define PRO_RT_HALF_RVA    0x6326444u /* mov ecx, dword ptr [rdi + 0x54]   (3 bytes)  */
 #define PRO_RT_HALF_LEN    3u
+#define PRO_RT_HALF2_RVA    0x62fee1fu
+#define PRO_RT_HALF2_LEN    4u
+#define PRO_RT_HALF3_RVA    0x630e948u
+#define PRO_RT_HALF3_LEN    6u
+#define PRO_RT_HALF4_RVA    0x2998c33u
+#define PRO_RT_HALF4_LEN    6u
 
 /* Close-game CE-108255-1 fix: full bypass of SAVEDATAA00/SPACECHECK00.dat probe: */
 #define CLOSE_FIX_RVA      0x65742c0u /* lea rbx, [rbp - 0x1ac]            (7 bytes)  */
@@ -181,13 +200,38 @@ static const uint32_t POOL_RVAS[10] = {
 #define PRO_TAA2U_RVA      0x2afc2c9u /* call qword ptr [rax + 0x10]       (3 bytes)  */
 #define PRO_TAA2U_LEN      3u
 
-/* Shadow Map resolution tier load in CSettingsManager::ApplySettings (0x9aafca0 table): */
-#define LOW_SHADOWS_RVA    0x3f74417u /* mov eax, dword ptr [rbx + 0xc64]  (6 bytes)  */
-#define LOW_SHADOWS_LEN    6u
+/* DirectionalShadowQuality (0xc64 -> 1280), ShadowSoftShadows (0xd70 -> filter 2),
+ * and RT Shadows (RtDynamicShadows 0xd55 & RtLODLightShadows 0xd54 -> 0 for level 3): */
+#define LOW_SHADOWS_RVA     0x3f74417u /* mov eax, dword ptr [rbx + 0xc64]  (6 bytes)  */
+#define LOW_SHADOWS_LEN     6u
+#define LOW_SHADOWS2_RVA    0x3f74350u /* mov eax, dword ptr [rax + 0x568]  (6 bytes)  */
+#define LOW_SHADOWS2_LEN    6u
+#define RT_DYN_SHADOWS_RVA  0x41bc678u /* mov cl, byte ptr [rax + 0x54d]    (6 bytes)  */
+#define RT_LOD_SHADOWS_RVA  0x2f2e07du /* mov cl, byte ptr [rbx + 0x13c]    (6 bytes)  */
+#define RT_SHADOWS_LEN      6u
 
-/* Volumetric / reflection map resolution check in CSettingsManager::ApplySettings: */
-#define LOW_VOLUMETRIC_RVA 0x3f73f11u /* cmp dword ptr [rbx + 0xc88], 0    (7 bytes)  */
-#define LOW_VOLUMETRIC_LEN 7u
+/* ReflectionQuality (0xc88) map size check in ApplySettings (256 -> 128): */
+#define LOW_REFLECTIONS_RVA 0x3f73f11u /* cmp dword ptr [rbx + 0xc88], 0    (7 bytes)  */
+#define LOW_REFLECTIONS_LEN 7u
+
+/* VolumetricsRaymarchQuality (0xda8) & VolumetricsLightingQuality (0xda4) -> Tier 0: */
+#define LOW_VOL1_RVA        0x3f741b9u /* mov eax, dword ptr [rbx + 0xda8]  (6 bytes)  */
+#define LOW_VOL2_RVA        0x3f741c5u /* mov eax, dword ptr [rbx + 0xda4]  (6 bytes)  */
+#define LOW_VOL_LEN         6u
+
+/* LodScale (0xce8 -> 0xd796908) 16-byte load+store in ApplySettings: */
+#define LOD_SCALE_RVA       0x3f73f47u /* vmovss xmm0, [rbx+0xce8] + store  (16 bytes) */
+#define LOD_SCALE_LEN       16u
+
+/* BvhQuality (0xcbc -> 0xa919914) load in ApplySettings: */
+#define LOW_BVH_RVA         0x3f7444fu /* mov eax, dword ptr [rbx + 0xcbc]  (6 bytes)  */
+#define LOW_BVH_LEN         6u
+
+/* MotionBlur (0xd30 -> 0xc62c3ec) loads: */
+#define MOTION_BLUR1_RVA    0x4067792u /* mov al, byte ptr [rax + 0x528]    (6 bytes)  */
+#define MOTION_BLUR2_RVA    0x64bbf36u /* mov al, byte ptr [rax + 0x528]    (6 bytes)  */
+#define MOTION_BLUR_LEN     6u
+
 
 /* TAA2U::Update() (vtable+0x50 of base PS5 upscaler 0xb3d2db0):
  *   vbroadcastss xmm0, [0x9c7b9ec]  (0.6666667f)
@@ -348,12 +392,98 @@ static const uint8_t LOW_SHADOWS_CTX[64] = {
     0xb8,0xb3,0x05,0xc5,0xfa,0x10,0x0c,0x81,0xc5,0xfa,0x5e,0xc1,0xc4,0xe2,0x79,0x18
 };
 
-/* 64-byte context for volumetric/reflection map check (site at +32, len 7): */
-static const uint8_t LOW_VOLUMETRIC_CTX[64] = {
+/* 64-byte context for ReflectionQuality (0xc88) map size check (site at +32, len 7): */
+static const uint8_t LOW_REFLECTIONS_CTX[64] = {
     0xff,0xff,0xc5,0xfa,0x11,0x05,0xa5,0x75,0xc3,0x06,0x0f,0xb6,0x83,0x18,0x0e,0x00,
     0x00,0x83,0xc8,0x02,0x89,0x05,0xb9,0x7b,0x84,0x0a,0x8b,0x05,0xbf,0xe3,0xf5,0x07,
     0x83,0xbb,0x88,0x0c,0x00,0x00,0x00,0xc6,0x05,0xcd,0x17,0xf6,0x07,0x01,0x0f,0x9f,
     0xc1,0xc4,0xe2,0x71,0xf7,0xd2,0x8d,0x71,0x07,0x89,0x0d,0xa0,0xe3,0xf5,0x07,0x89
+};
+
+/* 64-byte contexts for remaining 3 GlobalIlluminationQuality (0xc6c) readers: */
+static const uint8_t PRO_RT_HALF2_CTX[64] = {
+    0x00,0xff,0xce,0x83,0xfe,0x0e,0x77,0x16,0x89,0xf0,0x48,0x8d,0x0d,0x08,0x3a,0xba,
+    0x03,0x48,0x8d,0x15,0x3d,0x3a,0xba,0x03,0x8b,0x0c,0x81,0x8b,0x3c,0x82,0x89,0xc8,
+    0x45,0x8b,0x7e,0x54,0x41,0x0f,0xaf,0xc9,0x41,0x0f,0xaf,0xc0,0x99,0xf7,0xff,0x41,
+    0x89,0xc4,0x89,0x45,0xa0,0x89,0xc8,0x99,0xf7,0xff,0x48,0x83,0x3d,0x37,0x81,0x3b
+};
+static const uint8_t PRO_RT_HALF3_CTX[64] = {
+    0x0b,0x46,0x08,0x48,0x8d,0x15,0x7e,0xcd,0xa1,0xfb,0x48,0x8b,0x40,0x08,0x48,0x8b,
+    0x08,0x48,0x8b,0x49,0x50,0x48,0x39,0xd1,0x75,0x1a,0x48,0x05,0x08,0x08,0x00,0x00,
+    0x8b,0xb8,0x64,0x04,0x00,0x00,0xe8,0xad,0xa5,0xf3,0xfd,0xc6,0x05,0x3e,0xfb,0x5f,
+    0x04,0x01,0x5d,0xc3,0x48,0x89,0xc7,0xff,0xd1,0xeb,0xe5,0xcc,0xcc,0xcc,0xcc,0xcc
+};
+static const uint8_t PRO_RT_HALF4_CTX[64] = {
+    0x68,0xdd,0x0b,0x48,0x8d,0x15,0x93,0x2a,0x39,0xff,0x48,0x8b,0x40,0x08,0x48,0x8b,
+    0x08,0x48,0x8b,0x49,0x50,0x48,0x39,0xd1,0x75,0x4c,0x48,0x05,0x08,0x08,0x00,0x00,
+    0x8b,0xb8,0x64,0x04,0x00,0x00,0xe8,0xc2,0x02,0x8b,0x01,0xb0,0x01,0x88,0x05,0x52,
+    0x58,0xf7,0x07,0x88,0x05,0xf8,0x7a,0xa5,0x08,0x49,0x8b,0x07,0x48,0x3b,0x43,0x48
+};
+
+/* 64-byte contexts for VolumetricsRaymarchQuality (0xda8) & VolumetricsLightingQuality (0xda4): */
+static const uint8_t LOW_VOL1_CTX[64] = {
+    0x79,0x0c,0x83,0x10,0x0d,0x00,0x00,0x03,0xc5,0xf8,0x11,0x05,0x77,0x8c,0x41,0x08,
+    0xc5,0xfa,0x10,0x83,0x1c,0x0d,0x00,0x00,0xc5,0xfa,0x11,0x05,0x77,0x8c,0x41,0x08,
+    0x8b,0x83,0xa8,0x0d,0x00,0x00,0x89,0x05,0xa3,0x0b,0xed,0x07,0x8b,0x83,0xa4,0x0d,
+    0x00,0x00,0x89,0x05,0x9b,0x0b,0xed,0x07,0x8b,0x83,0x58,0x0c,0x00,0x00,0x89,0x05
+};
+static const uint8_t LOW_VOL2_CTX[64] = {
+    0x77,0x8c,0x41,0x08,0xc5,0xfa,0x10,0x83,0x1c,0x0d,0x00,0x00,0xc5,0xfa,0x11,0x05,
+    0x77,0x8c,0x41,0x08,0x8b,0x83,0xa8,0x0d,0x00,0x00,0x89,0x05,0xa3,0x0b,0xed,0x07,
+    0x8b,0x83,0xa4,0x0d,0x00,0x00,0x89,0x05,0x9b,0x0b,0xed,0x07,0x8b,0x83,0x58,0x0c,
+    0x00,0x00,0x89,0x05,0xaf,0x12,0x14,0x09,0x8a,0x83,0x90,0x0d,0x00,0x00,0x88,0x05
+};
+
+/* 64-byte context for ShadowSoftShadows (0xd70 -> filter 2/7/11/12): */
+static const uint8_t LOW_SHADOWS2_CTX[64] = {
+    0x8b,0x05,0xda,0xb1,0x7f,0x0a,0x48,0x8b,0x40,0x08,0x48,0x8b,0x08,0x48,0x8b,0x49,
+    0x50,0x4c,0x39,0xf9,0x0f,0x85,0xce,0x03,0x00,0x00,0x48,0x05,0x08,0x08,0x00,0x00,
+    0x8b,0x80,0x68,0x05,0x00,0x00,0x85,0xc0,0x7e,0x18,0x31,0xc9,0x83,0xf8,0x02,0x0f,
+    0x95,0xc1,0x83,0xc1,0x0b,0x83,0xf8,0x01,0xb8,0x07,0x00,0x00,0x00,0x0f,0x45,0xc1
+};
+
+/* 64-byte contexts for RtDynamicShadows (0x41bc678) & RtLODLightShadows (0x2f2e07d): */
+static const uint8_t RT_DYN_SHADOWS_CTX[64] = {
+    0xc5,0x75,0x06,0x48,0x8d,0x15,0x4e,0xf0,0xb6,0xfd,0x48,0x8b,0x40,0x08,0x48,0x8b,
+    0x08,0x48,0x8b,0x49,0x50,0x48,0x39,0xd1,0x75,0x6b,0x48,0x05,0x08,0x08,0x00,0x00,
+    0x8a,0x88,0x4d,0x05,0x00,0x00,0x88,0x0d,0x7c,0xb1,0xcb,0x07,0x31,0xc9,0x83,0xb8,
+    0x48,0x05,0x00,0x00,0x00,0x88,0x0d,0x86,0xaa,0xfa,0x07,0x88,0x0d,0x81,0xaa,0xfa
+};
+static const uint8_t RT_LOD_SHADOWS_CTX[64] = {
+    0x41,0x89,0xc7,0x41,0xd1,0xfd,0x41,0xd1,0xff,0x83,0xbb,0x34,0x01,0x00,0x00,0x00,
+    0x45,0x89,0xea,0x44,0x89,0xbd,0x2c,0xff,0xff,0xff,0x41,0x0f,0x95,0x44,0x24,0x0d,
+    0x8a,0x8b,0x3c,0x01,0x00,0x00,0x41,0x88,0x4c,0x24,0x0c,0x0f,0x84,0x0a,0x01,0x00,
+    0x00,0x8b,0xb3,0x40,0x01,0x00,0x00,0x44,0x8b,0x83,0xf8,0x01,0x00,0x00,0x44,0x8b
+};
+
+/* 64-byte context for LodScale (0xce8 -> 0xd796908) 16-byte load+store: */
+static const uint8_t LOD_SCALE_CTX[64] = {
+    0x8d,0x71,0x07,0x89,0x0d,0xa0,0xe3,0xf5,0x07,0x89,0x15,0x82,0xe3,0xf5,0x07,0x89,
+    0x35,0x80,0xe3,0xf5,0x07,0x39,0xc8,0x74,0x07,0xc6,0x05,0x79,0x09,0xf1,0x07,0x01,
+    0xc5,0xfa,0x10,0x83,0xe8,0x0c,0x00,0x00,0xc5,0xfa,0x11,0x05,0xb1,0x29,0x82,0x09,
+    0xe8,0xd4,0xf3,0x43,0x02,0x8b,0xbb,0x84,0x0c,0x00,0x00,0x8b,0xb3,0x3c,0x0d,0x00
+};
+
+/* 64-byte context for BvhQuality (0xcbc -> 0xa919914): */
+static const uint8_t LOW_BVH_CTX[64] = {
+    0xc5,0xfa,0x5e,0xc1,0xc4,0xe2,0x79,0x18,0xc8,0xc5,0xf8,0x11,0x0d,0x40,0x27,0xf1,
+    0x07,0xc5,0xfa,0x11,0x05,0x48,0x27,0xf1,0x07,0xc6,0x05,0x00,0x29,0xf1,0x07,0x01,
+    0x8b,0x83,0xbc,0x0c,0x00,0x00,0x89,0x05,0xb9,0x54,0x9a,0x06,0x8b,0x83,0x80,0x0d,
+    0x00,0x00,0x89,0x05,0xc5,0x02,0xf1,0x07,0x8b,0x93,0x74,0x0c,0x00,0x00,0x8b,0x83
+};
+
+/* 64-byte contexts for MotionBlur (0xd30 -> 0xc62c3ec) loads: */
+static const uint8_t MOTION_BLUR1_CTX[64] = {
+    0xc5,0xfa,0x11,0x0d,0x76,0x4c,0x5c,0x08,0xc5,0xfa,0x11,0x0d,0xba,0x4c,0x5c,0x08,
+    0xc5,0xfa,0x10,0x80,0x30,0x05,0x00,0x00,0xc5,0xfa,0x11,0x05,0x62,0x4c,0x5c,0x08,
+    0x8a,0x80,0x28,0x05,0x00,0x00,0x88,0x05,0x4e,0x4c,0x5c,0x08,0x5d,0xe9,0x9c,0x59,
+    0x93,0xfe,0x48,0x89,0xc7,0xff,0xd1,0xc5,0xfa,0x10,0x05,0x3f,0x4c,0x5c,0x08,0xeb
+};
+static const uint8_t MOTION_BLUR2_CTX[64] = {
+    0x00,0xc5,0xfa,0x10,0x80,0x30,0x05,0x00,0x00,0x48,0x63,0x0d,0x8e,0xcd,0x8f,0x04,
+    0xc5,0xf0,0x57,0xc9,0xc5,0xe8,0x57,0xd2,0xc5,0xfa,0x11,0x05,0xbe,0x04,0x17,0x06,
+    0x8a,0x80,0x28,0x05,0x00,0x00,0x88,0x05,0xaa,0x04,0x17,0x06,0x48,0x85,0xc9,0x0f,
+    0x8e,0x1a,0x02,0x00,0x00,0x48,0x8d,0x15,0x5e,0xcd,0x8f,0x04,0x45,0x31,0xff,0x48
 };
 
 #ifndef LOG_DIR
@@ -414,9 +544,13 @@ static uint32_t g_pro_highres = DEFAULT_PRO_HIGHRES;
 static uint32_t g_close_fix = DEFAULT_CLOSE_FIX;
 static uint32_t g_pro_taa2u = DEFAULT_PRO_TAA2U;
 static uint32_t g_low_shadows = DEFAULT_LOW_SHADOWS;
+static uint32_t g_low_reflections = DEFAULT_LOW_REFLECTIONS;
+static uint32_t g_lod_scale = DEFAULT_LOD_SCALE;
+static uint32_t g_low_bvh = DEFAULT_LOW_BVH;
+static uint32_t g_motion_blur = DEFAULT_MOTION_BLUR;
 static uint32_t g_low_volumetric = DEFAULT_LOW_VOLUMETRIC;
 static uint32_t g_base_highres = DEFAULT_BASE_HIGHRES;
-static float g_scale;            /* final render scale (even width and height) */
+static float g_scale;            /* final render scale (width and height aligned to multiples of four) */
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
 static uint32_t g_heap_pages;      /* 0 = leave the heap stock */
 
@@ -508,8 +642,12 @@ static void load_settings(void) {
     int saw_pro_highres = 0;
     int saw_close_fix = 0;
     int saw_pro_taa2u = 0;
+    int saw_motion_blur = 0;
     int saw_low_shadows = 0;
+    int saw_low_reflections = 0;
     int saw_low_volumetric = 0;
+    int saw_lod_scale = 0;
+    int saw_low_bvh = 0;
     int saw_base_highres = 0;
     FILE *f;
 
@@ -527,8 +665,12 @@ static void load_settings(void) {
     g_daemon = DEFAULT_DAEMON;
     g_close_fix = DEFAULT_CLOSE_FIX;
     g_pro_taa2u = DEFAULT_PRO_TAA2U;
+    g_motion_blur = DEFAULT_MOTION_BLUR;
     g_low_shadows = DEFAULT_LOW_SHADOWS;
+    g_low_reflections = DEFAULT_LOW_REFLECTIONS;
     g_low_volumetric = DEFAULT_LOW_VOLUMETRIC;
+    g_lod_scale = DEFAULT_LOD_SCALE;
+    g_low_bvh = DEFAULT_LOW_BVH;
     g_base_highres = DEFAULT_BASE_HIGHRES;
 
     f = fopen(CONF_PATH, "r");
@@ -547,14 +689,18 @@ static void load_settings(void) {
                        "# no_depth_of_field: 0 = stock (default), 1 = disable depth of field (PPSA38500 01.002.001)\n"
                        "# no_lens_flare: 0 = stock (default), 1 = disable lens flare (PPSA38500 01.002.001)\n"
                        "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
-                       "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
+                       "# pro_rt_half: 0 = stock (default), 1 = lower PS5 Pro RT/GI quality across all four readers (experimental)\n"
                        "# daemon: 0 = one-shot (default), 1 = stay in background and re-patch on game restarts\n"
-                       "# pro_highres: 0 = off (default), 1 = PS5 Pro res_pct above stock (up to ~90%%/4K, needs 4K output)\n"
+                       "# pro_highres: 0 = off (default), 1 = PS5 Pro render-heap expansion for higher res_pct (4K output)\n"
                        "# close_fix: 1 = fix CE-108255-1 on game close (default), 0 = stock\n"
                        "# pro_taa2u: 0 = stock PSSR on PS5 Pro (default), 1 = switch PS5 Pro to TAA2U (experimental)\n"
-                       "# low_shadows: 0 = stock (default), 1 = lower Shadow Map resolution tier to 1280 (experimental)\n"
-                       "# low_volumetric: 0 = stock (default), 1 = lower volumetric/reflection map 256 -> 128 (experimental)\n"
-                       "# base_highres: 0 = off (default), 1 = base PS5 heap expansion for higher res_pct (experimental)\n"
+                       "# motion_blur: 1 = stock (default), 0 = disable motion blur (experimental)\n"
+                       "# low_shadows: 0 = stock, 1 = 1280 map, 2 = faster soft shadows, 3 = disable dynamic/LOD RT shadows\n"
+                       "# low_reflections: 0 = stock (default), 1 = reflection map 256 -> 128\n"
+                       "# low_volumetric: 0 = stock (default), 1 = lower volumetric raymarch + lighting quality\n"
+                       "# lod_scale: 0 = stock, 50..100 = draw distance percentage (experimental)\n"
+                       "# low_bvh: 0 = stock (default), 1 = lower RT BVH quality (experimental)\n"
+                       "# base_highres: 0 = off, 1 = dynamic Base PS5 heap expansion selected by res_pct (experimental)\n"
                        "fps=%u\n"
                        "res_pct=%u\n"
                        "refresh_hz=%u\n"
@@ -569,15 +715,21 @@ static void load_settings(void) {
                        "pro_highres=%u\n"
                        "close_fix=%u\n"
                        "pro_taa2u=%u\n"
+                       "motion_blur=%u\n"
                        "low_shadows=%u\n"
+                       "low_reflections=%u\n"
                        "low_volumetric=%u\n"
+                       "lod_scale=%u\n"
+                       "low_bvh=%u\n"
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
                        DEFAULT_NO_VIGNETTE, DEFAULT_NO_DEPTH_OF_FIELD, DEFAULT_NO_LENS_FLARE,
                        DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
-                       DEFAULT_LOW_SHADOWS, DEFAULT_LOW_VOLUMETRIC, DEFAULT_BASE_HIGHRES);
+                       DEFAULT_MOTION_BLUR, DEFAULT_LOW_SHADOWS, DEFAULT_LOW_REFLECTIONS,
+                       DEFAULT_LOW_VOLUMETRIC, DEFAULT_LOD_SCALE, DEFAULT_LOW_BVH,
+                       DEFAULT_BASE_HIGHRES);
             fclose(f);
             logmsg("INFO", "wrote default settings to %s", CONF_PATH);
         }
@@ -665,20 +817,31 @@ static void load_settings(void) {
             } else {
                 logmsg("WARN", "ignoring pro_taa2u=%d (must be 0 or 1)", v);
             }
+        } else if (!strncmp(line, "motion_blur", 11)) {
+            saw_motion_blur = 1;
+            if (v == 0 || v == 1) g_motion_blur = (uint32_t)v;
+            else logmsg("WARN", "ignoring motion_blur=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "low_shadows", 11)) {
             saw_low_shadows = 1;
-            if (v == 0 || v == 1) {
-                g_low_shadows = (uint32_t)v;
-            } else {
-                logmsg("WARN", "ignoring low_shadows=%d (must be 0 or 1)", v);
-            }
+            if (v >= 0 && v <= 3) g_low_shadows = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_shadows=%d (must be 0..3)", v);
+        } else if (!strncmp(line, "low_reflections", 15)) {
+            saw_low_reflections = 1;
+            if (v == 0 || v == 1) g_low_reflections = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_reflections=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "low_volumetric", 14)) {
             saw_low_volumetric = 1;
-            if (v == 0 || v == 1) {
-                g_low_volumetric = (uint32_t)v;
-            } else {
-                logmsg("WARN", "ignoring low_volumetric=%d (must be 0 or 1)", v);
-            }
+            if (v == 0 || v == 1) g_low_volumetric = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_volumetric=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "lod_scale", 9)) {
+            saw_lod_scale = 1;
+            if (v == 0 || (v >= (int)MIN_LOD_SCALE && v <= (int)MAX_LOD_SCALE))
+                g_lod_scale = (uint32_t)v;
+            else logmsg("WARN", "ignoring lod_scale=%d (must be 0 or %u..%u)", v, MIN_LOD_SCALE, MAX_LOD_SCALE);
+        } else if (!strncmp(line, "low_bvh", 7)) {
+            saw_low_bvh = 1;
+            if (v == 0 || v == 1) g_low_bvh = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_bvh=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "base_highres", 12)) {
             saw_base_highres = 1;
             if (v == 0 || v == 1) {
@@ -702,7 +865,8 @@ static void load_settings(void) {
         !saw_weather_fix || !saw_no_vignette || !saw_no_depth_of_field ||
         !saw_no_lens_flare || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
-        !saw_low_volumetric || !saw_base_highres) {
+        !saw_motion_blur || !saw_low_reflections ||
+        !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh || !saw_base_highres) {
         f = fopen(CONF_PATH, "a");
         if (f) {
             if (!saw_pro_highres) {
@@ -728,8 +892,8 @@ static void load_settings(void) {
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
             }
             if (!saw_weather_fix) {
-                fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\\n"
-                           "weather_fix=%u\\n", DEFAULT_WEATHER_FIX);
+                fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\n"
+                           "weather_fix=%u\n", DEFAULT_WEATHER_FIX);
                 logmsg("INFO", "appended default weather_fix=%u to %s", DEFAULT_WEATHER_FIX, CONF_PATH);
             }
             if (!saw_no_vignette) {
@@ -753,7 +917,7 @@ static void load_settings(void) {
                 logmsg("INFO", "appended default output_res=%u to %s", DEFAULT_OUTPUT_RES, CONF_PATH);
             }
             if (!saw_pro_rt_half) {
-                fprintf(f, "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
+                fprintf(f, "# pro_rt_half: 0 = stock (default), 1 = force Pro GlobalIlluminationQuality Tier 0 at all four readers (experimental)\n"
                            "pro_rt_half=%u\n", DEFAULT_PRO_RT_HALF);
                 logmsg("INFO", "appended default pro_rt_half=%u to %s", DEFAULT_PRO_RT_HALF, CONF_PATH);
             }
@@ -777,10 +941,35 @@ static void load_settings(void) {
                            "low_shadows=%u\n", DEFAULT_LOW_SHADOWS);
                 logmsg("INFO", "appended default low_shadows=%u to %s", DEFAULT_LOW_SHADOWS, CONF_PATH);
             }
+            if (!saw_motion_blur) {
+                fprintf(f, "# motion_blur: 1=stock, 0=disable motion blur\n"
+                           "motion_blur=%u\n", DEFAULT_MOTION_BLUR);
+                logmsg("INFO", "appended default motion_blur=%u to %s", DEFAULT_MOTION_BLUR, CONF_PATH);
+            }
+            if (!saw_low_shadows) {
+                fprintf(f, "# low_shadows: 0=stock, 1=1280 map, 2=fast soft shadows, 3=disable RT shadows\n"
+                           "low_shadows=%u\n", DEFAULT_LOW_SHADOWS);
+                logmsg("INFO", "appended default low_shadows=%u to %s", DEFAULT_LOW_SHADOWS, CONF_PATH);
+            }
+            if (!saw_low_reflections) {
+                fprintf(f, "# low_reflections: 1=reflection map 256 -> 128\n"
+                           "low_reflections=%u\n", DEFAULT_LOW_REFLECTIONS);
+                logmsg("INFO", "appended default low_reflections=%u to %s", DEFAULT_LOW_REFLECTIONS, CONF_PATH);
+            }
             if (!saw_low_volumetric) {
-                fprintf(f, "# low_volumetric: 0 = stock (default), 1 = lower volumetric/reflection map 256 -> 128 (experimental)\n"
+                fprintf(f, "# low_volumetric: 1=lower volumetric raymarch and lighting quality\n"
                            "low_volumetric=%u\n", DEFAULT_LOW_VOLUMETRIC);
                 logmsg("INFO", "appended default low_volumetric=%u to %s", DEFAULT_LOW_VOLUMETRIC, CONF_PATH);
+            }
+            if (!saw_lod_scale) {
+                fprintf(f, "# lod_scale: 0=stock, 50..100=draw distance percentage\n"
+                           "lod_scale=%u\n", DEFAULT_LOD_SCALE);
+                logmsg("INFO", "appended default lod_scale=%u to %s", DEFAULT_LOD_SCALE, CONF_PATH);
+            }
+            if (!saw_low_bvh) {
+                fprintf(f, "# low_bvh: 1=lower RT BVH quality\n"
+                           "low_bvh=%u\n", DEFAULT_LOW_BVH);
+                logmsg("INFO", "appended default low_bvh=%u to %s", DEFAULT_LOW_BVH, CONF_PATH);
             }
             if (!saw_base_highres) {
                 fprintf(f, "# base_highres: 0 = off (default), 1 = base PS5 heap expansion for higher res_pct (experimental)\n"
@@ -1182,19 +1371,18 @@ struct patch_bundle {
     struct patch_site pssr;
     struct patch_site hz[6];
     struct patch_site out[3];
-    struct patch_site pro_rt_half;
+    struct patch_site pro_rt_half[4];
     struct patch_site close_fix;
     struct patch_site pro_taa2u;
     struct patch_site low_shadows;
-    struct patch_site low_volumetric;
+    struct patch_site low_shadows2;
+    struct patch_site rt_shadows[2];
+    struct patch_site low_reflections;
+    struct patch_site low_vol[2];
+    struct patch_site lod_scale;
+    struct patch_site low_bvh;
+    struct patch_site motion_blur[2];
 };
-
-static int is_site_patched(uint32_t pid, uint64_t base, const struct patch_site *s) {
-    uint8_t cur[24];
-    if (proc_read(pid, base + s->rva, cur, s->len))
-        return 0;
-    return !memcmp(cur, s->patch, s->len);
-}
 
 /* Verify ALL sites in a group (which may have overlapping 64-byte contexts)
  * before writing ANY of them. Returns 1 if all sites were applied or already
@@ -1204,15 +1392,30 @@ static int apply_site_group(uint32_t pid, uint64_t base,
                             const char *group_name, int *all_already) {
     unsigned i;
     int all_alr = 1;
-    int any_already = 0;
 
+    /* Fail closed: validate every context and every target byte before writing
+     * any member. A target must be either its exact original bytes or the exact
+     * patch bytes. This also makes mixed clean/already-patched groups safe. */
     for (i = 0; i < n; i++) {
-        if (is_site_patched(pid, base, &sites[i])) {
-            any_already = 1;
-        } else {
-            all_alr = 0;
+        uint8_t cur[24];
+        if (verify_site(pid, base, &sites[i]) != 1) {
+            logmsg("WARN", "%s context mismatch (%s)", group_name, sites[i].name);
+            return 0;
         }
+        if (proc_read(pid, base + sites[i].rva, cur, sites[i].len)) {
+            logmsg("WARN", "%s target read failed (%s)", group_name, sites[i].name);
+            return 0;
+        }
+        if (!memcmp(cur, sites[i].patch, sites[i].len))
+            continue;
+        if (memcmp(cur, sites[i].ctx + CTX_OFF, sites[i].len)) {
+            logmsg("WARN", "%s target bytes are neither original nor patched (%s)",
+                   group_name, sites[i].name);
+            return 0;
+        }
+        all_alr = 0;
     }
+
     if (all_alr) {
         for (i = 0; i < n; i++)
             logmsg("OK", "%s already patched at 0x%llx", sites[i].name,
@@ -1220,14 +1423,7 @@ static int apply_site_group(uint32_t pid, uint64_t base,
         *all_already = 1;
         return 1;
     }
-    if (!any_already) {
-        for (i = 0; i < n; i++) {
-            if (verify_site(pid, base, &sites[i]) != 1) {
-                logmsg("WARN", "%s context mismatch (%s)", group_name, sites[i].name);
-                return 0;
-            }
-        }
-    }
+
     for (i = 0; i < n; i++) {
         int dummy = 0;
         if (apply_site(pid, base, &sites[i], &dummy)) {
@@ -1237,6 +1433,16 @@ static int apply_site_group(uint32_t pid, uint64_t base,
     }
     *all_already = 0;
     return 1;
+}
+
+static void apply_optional_site(uint32_t pid, uint64_t base,
+                                const struct patch_site *s, int *already) {
+    if (verify_site(pid, base, s) == 1) {
+        if (apply_site(pid, base, s, already))
+            logmsg("WARN", "%s write failed", s->name);
+    } else {
+        logmsg("WARN", "%s context mismatch", s->name);
+    }
 }
 
 static void format_opt_flags(char *buf, size_t sz) {
@@ -1260,8 +1466,16 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", Pro RT Half");
     if (g_pro_taa2u)
         len += (size_t)snprintf(buf + len, sz - len, ", TAA2U");
+    if (g_motion_blur == 0)
+        len += (size_t)snprintf(buf + len, sz - len, ", NoMB");
     if (g_low_shadows)
-        len += (size_t)snprintf(buf + len, sz - len, ", LowShad");
+        len += (size_t)snprintf(buf + len, sz - len, ", LowShad%u", g_low_shadows);
+    if (g_low_reflections)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowRefl");
+    if (g_lod_scale)
+        len += (size_t)snprintf(buf + len, sz - len, ", LOD %u%%", g_lod_scale);
+    if (g_low_bvh)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowBVH");
     if (g_low_volumetric)
         len += (size_t)snprintf(buf + len, sz - len, ", LowVol");
     if (g_base_highres)
@@ -1291,12 +1505,12 @@ static void compute_resolution(void) {
     if (g_output_res == 1440) { ow = 2560u; oh = 1440u; }
     if (g_output_res == 1080) { ow = 1920u; oh = 1080u; }
 
-    h0 = (int)(oh * g_res_pct / 100u) & ~1;
+    h0 = (int)(oh * g_res_pct / 100u) & ~3;
     for (;;) {
-        /* search 0,+2,-2,+4,-4.. around the target; only downward once stepping down */
+        /* search 0,+4,-4,+8,-8.. around the target; only downward once stepping down */
         for (k = 0; k <= 40; k++) {
             int h;
-            d = step_down ? -2 * k : ((k & 1) ? k + 1 : -k);
+            d = step_down ? -4 * k : (k ? (((k + 1) / 2) * 4 * ((k & 1) ? 1 : -1)) : 0);
             h = h0 + d;
             volatile float s, fw, fh;
             uint32_t w2, h2;
@@ -1307,7 +1521,7 @@ static void compute_resolution(void) {
             fh = (float)oh * s;
             w2 = (uint32_t)fw;
             h2 = (uint32_t)fh;
-            if ((w2 & 1u) || h2 != (uint32_t)h)
+            if ((w2 & 3u) || h2 != (uint32_t)h)
                 continue;
             g_scale = s;
             g_res_w = w2;
@@ -1315,7 +1529,7 @@ static void compute_resolution(void) {
             break;
         }
         if (!g_scale) {
-            logmsg("WARN", "no even resolution near res_pct=%u; using plain scale", g_res_pct);
+            logmsg("WARN", "no mod-4 resolution near res_pct=%u; using plain scale", g_res_pct);
             g_scale = (float)g_res_pct / 100.0f;
             g_res_w = (uint32_t)((float)ow * g_scale);
             g_res_h = (uint32_t)((float)oh * g_scale);
@@ -1332,7 +1546,7 @@ static void compute_resolution(void) {
             return;
         logmsg("INFO", "%ux%u needs %u heap pages (max 0x%x); stepping down",
                g_res_w, g_res_h, g_heap_pages, HEAP_PAGES_MAX);
-        h0 = (int)g_res_h - 2;
+        h0 = (int)g_res_h - 4;
         step_down = 1;
         g_scale = 0.0f;
     }
@@ -1464,14 +1678,39 @@ static void build_patches(struct patch_bundle *b) {
         b->out[2].patch[5] = 0x90;
     }
 
-    /* PS5 Pro Half-Res RT Reflections (0x6326444, 3B: mov ecx, [rdi+0x54] -> xor ecx, ecx; nop): */
-    b->pro_rt_half.name = "pro_rt_half";
-    b->pro_rt_half.rva = PRO_RT_HALF_RVA;
-    b->pro_rt_half.len = PRO_RT_HALF_LEN;
-    b->pro_rt_half.ctx = PRO_RT_HALF_CTX;
-    b->pro_rt_half.patch[0] = 0x31;
-    b->pro_rt_half.patch[1] = 0xc9;
-    b->pro_rt_half.patch[2] = 0x90;
+    /* PS5 Pro GlobalIlluminationQuality (0xc6c) -> Tier 0 across all 4 readers: */
+    b->pro_rt_half[0].name = "pro_rt_half1";
+    b->pro_rt_half[0].rva = PRO_RT_HALF_RVA;
+    b->pro_rt_half[0].len = PRO_RT_HALF_LEN;
+    b->pro_rt_half[0].ctx = PRO_RT_HALF_CTX;
+    b->pro_rt_half[0].patch[0] = 0x31; /* xor ecx, ecx; nop */
+    b->pro_rt_half[0].patch[1] = 0xc9;
+    b->pro_rt_half[0].patch[2] = 0x90;
+
+    b->pro_rt_half[1].name = "pro_rt_half2";
+    b->pro_rt_half[1].rva = PRO_RT_HALF2_RVA;
+    b->pro_rt_half[1].len = PRO_RT_HALF2_LEN;
+    b->pro_rt_half[1].ctx = PRO_RT_HALF2_CTX;
+    b->pro_rt_half[1].patch[0] = 0x45; /* xor r15d, r15d; nop */
+    b->pro_rt_half[1].patch[1] = 0x31;
+    b->pro_rt_half[1].patch[2] = 0xff;
+    b->pro_rt_half[1].patch[3] = 0x90;
+
+    b->pro_rt_half[2].name = "pro_rt_half3";
+    b->pro_rt_half[2].rva = PRO_RT_HALF3_RVA;
+    b->pro_rt_half[2].len = PRO_RT_HALF3_LEN;
+    b->pro_rt_half[2].ctx = PRO_RT_HALF3_CTX;
+    b->pro_rt_half[2].patch[0] = 0x31; /* xor edi, edi; nop*4 */
+    b->pro_rt_half[2].patch[1] = 0xff;
+    memset(b->pro_rt_half[2].patch + 2, 0x90, 4);
+
+    b->pro_rt_half[3].name = "pro_rt_half4";
+    b->pro_rt_half[3].rva = PRO_RT_HALF4_RVA;
+    b->pro_rt_half[3].len = PRO_RT_HALF4_LEN;
+    b->pro_rt_half[3].ctx = PRO_RT_HALF4_CTX;
+    b->pro_rt_half[3].patch[0] = 0x31; /* xor edi, edi; nop*4 */
+    b->pro_rt_half[3].patch[1] = 0xff;
+    memset(b->pro_rt_half[3].patch + 2, 0x90, 4);
 
     /* Close-game CE-108255-1 fix (0x65742c0, 7B: lea rbx, [rbp-0x1ac] -> xor ebx, ebx; jmp 0x6574710): */
     b->close_fix.name = "close_fix";
@@ -1504,14 +1743,131 @@ static void build_patches(struct patch_bundle *b) {
     put32le(b->low_shadows.patch + 1, 1u);
     b->low_shadows.patch[5] = 0x90;
 
-    /* Low volumetric/reflection map (0x3f73f11, 7B: cmp [rbx+0xc88], 0 -> cmp eax, eax; nop*5 -> 128/7 mips): */
-    b->low_volumetric.name = "low_volumetric";
-    b->low_volumetric.rva = LOW_VOLUMETRIC_RVA;
-    b->low_volumetric.len = LOW_VOLUMETRIC_LEN;
-    b->low_volumetric.ctx = LOW_VOLUMETRIC_CTX;
-    b->low_volumetric.patch[0] = 0x39;
-    b->low_volumetric.patch[1] = 0xc0;
-    memset(b->low_volumetric.patch + 2, 0x90, 5);
+    /* Fast Soft Shadows for low_shadows>=2 (0x3f74350, 6B: mov eax, [rax+0x568] -> xor eax, eax; nop*4 -> filter 2): */
+    b->low_shadows2.name = "low_shadows2";
+    b->low_shadows2.rva = LOW_SHADOWS2_RVA;
+    b->low_shadows2.len = LOW_SHADOWS2_LEN;
+    b->low_shadows2.ctx = LOW_SHADOWS2_CTX;
+    b->low_shadows2.patch[0] = 0x31;
+    b->low_shadows2.patch[1] = 0xc0;
+    memset(b->low_shadows2.patch + 2, 0x90, 4);
+
+    /* Disable RT Shadows for low_shadows>=3 (RtDynamicShadows 0x41bc678 & RtLODLightShadows 0x2f2e07d):
+     * Uses mov cl, 0; nop*4 (b1 00 90*4) so CPU flags (used by je at 0x2f2e088) stay untouched. */
+    b->rt_shadows[0].name = "rt_dyn_shadows";
+    b->rt_shadows[0].rva = RT_DYN_SHADOWS_RVA;
+    b->rt_shadows[0].len = RT_SHADOWS_LEN;
+    b->rt_shadows[0].ctx = RT_DYN_SHADOWS_CTX;
+    b->rt_shadows[0].patch[0] = 0xb1;
+    b->rt_shadows[0].patch[1] = 0x00;
+    memset(b->rt_shadows[0].patch + 2, 0x90, 4);
+
+    b->rt_shadows[1].name = "rt_lod_shadows";
+    b->rt_shadows[1].rva = RT_LOD_SHADOWS_RVA;
+    b->rt_shadows[1].len = RT_SHADOWS_LEN;
+    b->rt_shadows[1].ctx = RT_LOD_SHADOWS_CTX;
+    b->rt_shadows[1].patch[0] = 0xb1;
+    b->rt_shadows[1].patch[1] = 0x00;
+    memset(b->rt_shadows[1].patch + 2, 0x90, 4);
+
+    /* ReflectionQuality map 256 -> 128 (0x3f73f11, 7B: cmp [rbx+0xc88], 0 -> cmp eax, eax; nop*5): */
+    b->low_reflections.name = "low_reflections";
+    b->low_reflections.rva = LOW_REFLECTIONS_RVA;
+    b->low_reflections.len = LOW_REFLECTIONS_LEN;
+    b->low_reflections.ctx = LOW_REFLECTIONS_CTX;
+    b->low_reflections.patch[0] = 0x39;
+    b->low_reflections.patch[1] = 0xc0;
+    memset(b->low_reflections.patch + 2, 0x90, 5);
+
+    /* True Volumetrics (VolumetricsRaymarchQuality 0x3f741b9 & VolumetricsLightingQuality 0x3f741c5 -> Tier 0): */
+    b->low_vol[0].name = "low_vol_raymarch";
+    b->low_vol[0].rva = LOW_VOL1_RVA;
+    b->low_vol[0].len = LOW_VOL_LEN;
+    b->low_vol[0].ctx = LOW_VOL1_CTX;
+    b->low_vol[0].patch[0] = 0x31;
+    b->low_vol[0].patch[1] = 0xc0;
+    memset(b->low_vol[0].patch + 2, 0x90, 4);
+
+    b->low_vol[1].name = "low_vol_lighting";
+    b->low_vol[1].rva = LOW_VOL2_RVA;
+    b->low_vol[1].len = LOW_VOL_LEN;
+    b->low_vol[1].ctx = LOW_VOL2_CTX;
+    b->low_vol[1].patch[0] = 0x31;
+    b->low_vol[1].patch[1] = 0xc0;
+    memset(b->low_vol[1].patch + 2, 0x90, 4);
+
+    /* LodScale (0x3f73f47, 16B: mov eax, <f32>; vmovd xmm0, eax; mov [0xd796908], eax; nop): */
+    b->lod_scale.name = "lod_scale";
+    b->lod_scale.rva = LOD_SCALE_RVA;
+    b->lod_scale.len = LOD_SCALE_LEN;
+    b->lod_scale.ctx = LOD_SCALE_CTX;
+    if (g_lod_scale > 0) {
+        static const uint8_t tail[11] = {
+            0xc5,0xf9,0x6e,0xc0,             /* vmovd xmm0, eax           */
+            0x89,0x05,0xb2,0x29,0x82,0x09,   /* mov [rip+0x98229b2], eax  (0xd796908) */
+            0x90                             /* nop                       */
+        };
+        float lod_f = (float)g_lod_scale / 100.0f;
+        b->lod_scale.patch[0] = 0xb8;
+        put32le(b->lod_scale.patch + 1, float_bits(lod_f));
+        memcpy(b->lod_scale.patch + 5, tail, sizeof(tail));
+    }
+
+    /* BvhQuality -> Tier 0 (0x3f7444f, 6B: mov eax, [rbx+0xcbc] -> xor eax, eax; nop*4): */
+    b->low_bvh.name = "low_bvh";
+    b->low_bvh.rva = LOW_BVH_RVA;
+    b->low_bvh.len = LOW_BVH_LEN;
+    b->low_bvh.ctx = LOW_BVH_CTX;
+    b->low_bvh.patch[0] = 0x31;
+    b->low_bvh.patch[1] = 0xc0;
+    memset(b->low_bvh.patch + 2, 0x90, 4);
+
+    /* MotionBlur off (0x4067792 & 0x64bbf36, 6B each: mov al, [rax+0x528] -> xor al, al; nop*4): */
+    b->motion_blur[0].name = "motion_blur1";
+    b->motion_blur[0].rva = MOTION_BLUR1_RVA;
+    b->motion_blur[0].len = MOTION_BLUR_LEN;
+    b->motion_blur[0].ctx = MOTION_BLUR1_CTX;
+    b->motion_blur[0].patch[0] = 0x30;
+    b->motion_blur[0].patch[1] = 0xc0;
+    memset(b->motion_blur[0].patch + 2, 0x90, 4);
+
+    b->motion_blur[1].name = "motion_blur2";
+    b->motion_blur[1].rva = MOTION_BLUR2_RVA;
+    b->motion_blur[1].len = MOTION_BLUR_LEN;
+    b->motion_blur[1].ctx = MOTION_BLUR2_CTX;
+    b->motion_blur[1].patch[0] = 0x30;
+    b->motion_blur[1].patch[1] = 0xc0;
+    memset(b->motion_blur[1].patch + 2, 0x90, 4);
+}
+
+static int verify_main_pool(uint32_t pid, uint64_t base, const char *tag) {
+    uint8_t q[8];
+    unsigned i;
+    for (i = 0; i < 10; i++) {
+        uint64_t v;
+        if (proc_read(pid, base + POOL_RVAS[i], q, 8))
+            return 0;
+        memcpy(&v, q, 8);
+        if (v != POOL_STOCK) {
+            logmsg("WARN", "%s: main pool site %u does not match the supported build", tag, i);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int write_main_pool(uint32_t pid, uint64_t base, uint64_t pool_new, const char *tag) {
+    uint8_t q[8], cur[8];
+    unsigned i;
+    memcpy(q, &pool_new, 8);
+    for (i = 0; i < 10; i++) {
+        if (proc_write(pid, base + POOL_RVAS[i], q, 8) ||
+            proc_read(pid, base + POOL_RVAS[i], cur, 8) || memcmp(cur, q, 8)) {
+            logmsg("WARN", "%s: main pool write %u failed", tag, i);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* Raise the transient render heap and shrink the main pool by the same amount.
@@ -1538,16 +1894,8 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         logmsg("WARN", "heap size site does not match the supported build");
         return 0;
     }
-    for (i = 0; i < 10; i++) {
-        uint64_t v;
-        if (proc_read(pid, base + POOL_RVAS[i], q, 8))
-            return 0;
-        memcpy(&v, q, 8);
-        if (v != POOL_STOCK) {
-            logmsg("WARN", "main pool site %u does not match the supported build", i);
-            return 0;
-        }
-    }
+    if (!verify_main_pool(pid, base, "pro_highres"))
+        return 0;
     relocate = g_heap_pages > HEAP_PAGES_ARRAY;
     if (relocate) {
         static const uint8_t lea1[7] = { 0x4c,0x8d,0x3d,0xcb,0x23,0x5c,0x0a };
@@ -1558,12 +1906,12 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         if (proc_read(pid, base + LEA1_RVA, cur, 7) || memcmp(cur, lea1, 7) ||
             proc_read(pid, base + LEA2_RVA, cur, 7) || memcmp(cur, lea2, 7) ||
             proc_read(pid, base + HEAP2_RVA, q, 8)) {
-            logmsg("WARN", "page array / heap #2 sites do not match the supported build");
+            logmsg("WARN", "page array / heap 2 sites do not match the supported build");
             return 0;
         }
         memcpy(&h2, q, 8);
         if (h2 != HEAP2_STOCK) {
-            logmsg("WARN", "heap #2 size is not stock");
+            logmsg("WARN", "heap 2 size is not stock");
             return 0;
         }
         zero = malloc((size_t)g_heap_pages * 8u);
@@ -1582,14 +1930,8 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
     extra = (uint64_t)(g_heap_pages - HEAP_PAGES_STOCK) * 0x10000u + (relocate ? HEAP2_ADD : 0u);
     pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
     /* Order keeps every partial failure safe: shrink pool first, grow heaps last. */
-    for (i = 0; i < 10; i++) {
-        memcpy(q, &pool_new, 8);
-        if (proc_write(pid, base + POOL_RVAS[i], q, 8) ||
-            proc_read(pid, base + POOL_RVAS[i], cur, 8) || memcmp(cur, q, 8)) {
-            logmsg("WARN", "main pool write %u failed", i);
-            return 0; /* heap left stock: the game still boots at stock size */
-        }
-    }
+    if (!write_main_pool(pid, base, pool_new, "pro_highres"))
+        return 0; /* heap left stock: the game still boots at stock size */
     if (relocate) {
         static const uint32_t lea_rva[2] = { LEA1_RVA, LEA2_RVA };
         uint64_t h2 = HEAP2_STOCK + HEAP2_ADD;
@@ -1604,10 +1946,10 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         memcpy(q, &h2, 8);
         if (proc_write(pid, base + HEAP2_RVA, q, 8) ||
             proc_read(pid, base + HEAP2_RVA, cur, 8) || memcmp(cur, q, 8)) {
-            logmsg("WARN", "heap #2 write failed");
+            logmsg("WARN", "heap 2 write failed");
             return 0;
         }
-        logmsg("OK", "page array moved, heap #2 %llu -> %llu MB",
+        logmsg("OK", "page array moved, heap 2 %llu -> %llu MB",
                (unsigned long long)(HEAP2_STOCK >> 20), (unsigned long long)(h2 >> 20));
     }
     put32le(imm, g_heap_pages);
@@ -1622,14 +1964,17 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
     return 1;
 }
 
-/* Experimental Base PS5 heap expansion (base_highres=1): raises Base PS5 transient render
- * heap 0x2d80 (728 MB) -> 0x3800 (896 MB, fits stock 0x4000 page array) and Base PS5 heap #2
- * (0x9d65728) by +256 MB, shrinking the shared main pool by the same total (+424 MB). */
+/* Experimental Base PS5 dynamic heap expansion (base_highres=1):
+ *   res_pct <= 75: transient 728 -> 896 MB (+168 MB), heap 2 2718 -> 2974 MB (+256 MB)
+ *   res_pct >  75: transient 728 -> 1024 MB (+296 MB), heap 2 2718 -> 3230 MB (+512 MB)
+ * Both fit the stock 0x4000 page pointer array without relocation, shrinking the shared
+ * main pool by the exact same total. */
 static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
     static const uint8_t heap_stock[9] = { 0x50,0x35,0x00,0x00, 0xbb,0x80,0x2d,0x00,0x00 };
     uint8_t cur[9], q[8], imm[4];
     uint64_t heap_now = 0, h2 = 0, extra, pool_new;
-    unsigned i;
+    uint32_t target_pages = (g_res_pct > 75u) ? BASE_HEAP_PAGES_HI : BASE_HEAP_PAGES_MED;
+    uint64_t heap2_add = (g_res_pct > 75u) ? BASE_HEAP2_ADD_HI : BASE_HEAP2_ADD_MED;
 
     if (!g_base_highres)
         return 1;
@@ -1639,7 +1984,7 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
     if (heap_now) {
         logmsg("WARN", "base_highres: render heap already created (%llu pages): too late",
                (unsigned long long)heap_now);
-        return heap_now >= BASE_HEAP_PAGES_NEW;
+        return heap_now >= target_pages;
     }
     if (proc_read(pid, base + HEAP_PAGES_RVA, cur, 9) || memcmp(cur, heap_stock, 9)) {
         logmsg("WARN", "base_highres: heap size site does not match the supported build");
@@ -1649,46 +1994,32 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
     memcpy(&h2, q, 8);
     if (h2 != BASE_HEAP2_STOCK) {
-        logmsg("WARN", "base_highres: base heap #2 size is not stock");
+        logmsg("WARN", "base_highres: base heap 2 size is not stock");
         return 0;
     }
-    for (i = 0; i < 10; i++) {
-        uint64_t v;
-        if (proc_read(pid, base + POOL_RVAS[i], q, 8))
-            return 0;
-        memcpy(&v, q, 8);
-        if (v != POOL_STOCK) {
-            logmsg("WARN", "base_highres: main pool site %u does not match the supported build", i);
-            return 0;
-        }
-    }
+    if (!verify_main_pool(pid, base, "base_highres"))
+        return 0;
 
-    extra = (uint64_t)(BASE_HEAP_PAGES_NEW - BASE_HEAP_PAGES_STOCK) * 0x10000u + BASE_HEAP2_ADD;
+    extra = (uint64_t)(target_pages - BASE_HEAP_PAGES_STOCK) * 0x10000u + heap2_add;
     pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
     /* Shrink pool first, grow heaps last so any partial failure stays safe. */
-    for (i = 0; i < 10; i++) {
-        memcpy(q, &pool_new, 8);
-        if (proc_write(pid, base + POOL_RVAS[i], q, 8) ||
-            proc_read(pid, base + POOL_RVAS[i], cur, 8) || memcmp(cur, q, 8)) {
-            logmsg("WARN", "base_highres: main pool write %u failed", i);
-            return 0;
-        }
-    }
-    h2 = BASE_HEAP2_STOCK + BASE_HEAP2_ADD;
+    if (!write_main_pool(pid, base, pool_new, "base_highres"))
+        return 0;
+    h2 = BASE_HEAP2_STOCK + heap2_add;
     memcpy(q, &h2, 8);
     if (proc_write(pid, base + BASE_HEAP2_RVA, q, 8) ||
         proc_read(pid, base + BASE_HEAP2_RVA, cur, 8) || memcmp(cur, q, 8)) {
-        logmsg("WARN", "base_highres: base heap #2 write failed");
+        logmsg("WARN", "base_highres: base heap 2 write failed");
         return 0;
     }
-    put32le(imm, BASE_HEAP_PAGES_NEW);
+    put32le(imm, target_pages);
     if (proc_write(pid, base + BASE_HEAP_PAGES_RVA, imm, 4) ||
         proc_read(pid, base + BASE_HEAP_PAGES_RVA, cur, 4) || memcmp(cur, imm, 4)) {
         logmsg("WARN", "base_highres: base transient heap write failed");
         return 0;
     }
-    logmsg("OK", "base_highres: transient %u -> %u MB, heap #2 %llu -> %llu MB, main pool %llu -> %llu MB",
-           BASE_HEAP_PAGES_STOCK / 16u, BASE_HEAP_PAGES_NEW / 16u,
+    logmsg("OK", "base_highres: transient %u -> %u MB, heap 2 %llu -> %llu MB, main pool %llu -> %llu MB",
+           BASE_HEAP_PAGES_STOCK / 16u, target_pages / 16u,
            (unsigned long long)(BASE_HEAP2_STOCK >> 20), (unsigned long long)(h2 >> 20),
            (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20));
     return 1;
@@ -1700,11 +2031,12 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int already1 = 0, already2 = 0, already_ts = 0, already_ts2 = 0;
     int taa2u_applied = 0, taa2u_alr = 0;
     int hz_alr = 0, out_alr = 0, rt_half_alr = 0;
-    int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_vol_alr = 0;
-    int site1_cadence_alr = 0, weather_alr = 0;
-    int vignette_alr = 0, depth_of_field_alr = 0, lens_flare_alr = 0;
+    int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_shad2_alr = 0, rt_shad_alr = 0;
+    int site1_cadence_alr = 0, weather_alr = 0, vignette_alr = 0;
+    int depth_of_field_alr = 0, lens_flare_alr = 0;
+    int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     unsigned long found_ms = elapsed_ms();
-    char flags[192];
+    char flags[160];
     int match;
 
     logmsg("OK", "found %s pid %u%s, verifying eboot...", titleid, pid,
@@ -1724,7 +2056,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
            (unsigned long long)base);
 
     if (g_heap_pages && !apply_highres_heap(pid, base)) {
-        /* Heap could not be enlarged: fall back to the largest even size below stock. */
+        /* Heap could not be enlarged: fall back to the largest mod-4 size below stock. */
         g_res_pct = 66u;
         g_pro_highres = 0u;
         build_patches(b);
@@ -1743,18 +2075,11 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 
     /* Patch output resolution, upscaler, TAA2U/PSSR scale, and quality tweaks first
      * so they beat swapchain and render target allocation. */
-    if (g_output_res == 1440 || g_output_res == 1080) {
+    if (g_output_res == 1440 || g_output_res == 1080)
         apply_site_group(pid, base, b->out, 3, "output_res", &out_alr);
-    }
 
-    if (g_pro_taa2u) {
-        if (verify_site(pid, base, &b->pro_taa2u) == 1) {
-            if (apply_site(pid, base, &b->pro_taa2u, &pro_taa2u_alr))
-                logmsg("WARN", "pro_taa2u write failed");
-        } else {
-            logmsg("WARN", "pro_taa2u context mismatch");
-        }
-    }
+    if (g_pro_taa2u)
+        apply_optional_site(pid, base, &b->pro_taa2u, &pro_taa2u_alr);
 
     if (g_res_pct > 0) {
         int pssr_alr = 0;
@@ -1766,40 +2091,30 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         } else {
             logmsg("WARN", "TAA2U context mismatch; continuing with FPS unlock");
         }
-        if (verify_site(pid, base, &b->pssr) == 1) {
-            if (apply_site(pid, base, &b->pssr, &pssr_alr))
-                logmsg("WARN", "PSSR scale write failed; continuing");
-        } else {
-            logmsg("WARN", "PSSR context mismatch");
-        }
+        apply_optional_site(pid, base, &b->pssr, &pssr_alr);
     }
 
-    if (g_pro_rt_half) {
-        if (verify_site(pid, base, &b->pro_rt_half) == 1) {
-            if (apply_site(pid, base, &b->pro_rt_half, &rt_half_alr))
-                logmsg("WARN", "Pro RT Half-Res write failed");
-        } else {
-            logmsg("WARN", "Pro RT Half-Res context mismatch");
-        }
-    }
+    if (g_pro_rt_half)
+        apply_site_group(pid, base, b->pro_rt_half, 4, "pro_rt_half", &rt_half_alr);
 
-    if (g_low_shadows) {
-        if (verify_site(pid, base, &b->low_shadows) == 1) {
-            if (apply_site(pid, base, &b->low_shadows, &low_shad_alr))
-                logmsg("WARN", "low_shadows write failed");
-        } else {
-            logmsg("WARN", "low_shadows context mismatch");
-        }
-    }
+    if (g_low_shadows >= 1)
+        apply_optional_site(pid, base, &b->low_shadows, &low_shad_alr);
+    if (g_low_shadows >= 2)
+        apply_optional_site(pid, base, &b->low_shadows2, &low_shad2_alr);
+    if (g_low_shadows >= 3)
+        apply_site_group(pid, base, b->rt_shadows, 2, "rt_shadows", &rt_shad_alr);
 
-    if (g_low_volumetric) {
-        if (verify_site(pid, base, &b->low_volumetric) == 1) {
-            if (apply_site(pid, base, &b->low_volumetric, &low_vol_alr))
-                logmsg("WARN", "low_volumetric write failed");
-        } else {
-            logmsg("WARN", "low_volumetric context mismatch");
-        }
-    }
+    if (g_low_reflections)
+        apply_optional_site(pid, base, &b->low_reflections, &low_refl_alr);
+    if (g_low_volumetric)
+        apply_site_group(pid, base, b->low_vol, 2, "low_volumetric", &low_vol_alr);
+    if (g_lod_scale > 0)
+        apply_optional_site(pid, base, &b->lod_scale, &lod_alr);
+    if (g_low_bvh)
+        apply_optional_site(pid, base, &b->low_bvh, &low_bvh_alr);
+    if (!g_motion_blur)
+        apply_site_group(pid, base, b->motion_blur, 2, "motion_blur", &mb_alr);
+
 
     if (g_weather_fix) {
         if (strcmp(titleid, "PPSA38500")) {
@@ -1882,8 +2197,14 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_res_pct || taa2u_alr) &&
         (g_refresh_hz != 120 || hz_alr) && (!g_output_res || out_alr) &&
         (!g_pro_rt_half || rt_half_alr) && (!g_close_fix || close_alr) &&
-        (!g_pro_taa2u || pro_taa2u_alr) && (!g_low_shadows || low_shad_alr) &&
-        (!g_low_volumetric || low_vol_alr)) {
+        (!g_pro_taa2u || pro_taa2u_alr) &&
+        (!g_low_shadows || low_shad_alr) &&
+        (g_low_shadows < 2 || low_shad2_alr) &&
+        (g_low_shadows < 3 || rt_shad_alr) &&
+        (!g_low_reflections || low_refl_alr) &&
+        (!g_low_volumetric || low_vol_alr) &&
+        (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
+        (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
         notify("already active (Res %u%%%s).", g_res_pct, flags);
     } else if (taa2u_applied) {
         notify("FPS Unlocked, Res %u%%%s", g_res_pct, flags);
@@ -1897,7 +2218,8 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 static int need_early_freeze(void) {
     return g_heap_pages != 0 || g_base_highres != 0 || g_output_res != 0 ||
            g_pro_rt_half != 0 || g_pro_taa2u != 0 || g_low_shadows != 0 ||
-           g_low_volumetric != 0;
+           g_low_reflections != 0 || g_low_volumetric != 0 || g_lod_scale != 0 ||
+           g_low_bvh != 0 || g_motion_blur == 0;
 }
 
 int main(void) {

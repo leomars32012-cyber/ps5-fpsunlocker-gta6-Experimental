@@ -27,6 +27,8 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Configuration
 
+See **[SETUP.md](SETUP.md)** for the complete v1.18 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
+
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 
 ```ini
@@ -44,8 +46,12 @@ daemon=0
 pro_highres=0
 close_fix=1
 pro_taa2u=0
+motion_blur=1
 low_shadows=0
+low_reflections=0
 low_volumetric=0
+lod_scale=0
+low_bvh=0
 base_highres=0
 ```
 
@@ -62,12 +68,16 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 | **`no_depth_of_field`** | `0` / `1` | `0` | *(PPSA38500 `01.002.001` only)* Disables depth of field using the upstream one-byte change, with exact original-byte check and readback. |
 | **`no_lens_flare`** | `0` / `1` | `0` | *(PPSA38500 `01.002.001` only)* Applies the upstream three-site lens-flare patch with exact original-byte checks and readback. The upstream patch source notes its timecycle slot is shared with a bloom setting; confirm the visual scope in-game. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |
-| **`pro_rt_half`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Lowers Ray-Traced Reflections on PS5 Pro to base PS5 resolution for higher FPS while keeping PSSR and normal water. |
+| **`pro_rt_half`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Forces the GlobalIlluminationQuality tier to 0 at all four reader sites, reducing RT/GI workload while keeping PSSR and normal ocean water. |
 | **`pro_highres`** | `0` / `1` | `0` | *(PS5 Pro, 4K output)* Expands PS5 Pro video memory at startup so you can use `res_pct` above `66` (up to `90` / native 4K) without crashing. |
 | **`close_fix`** | `0` / `1` | `1` | Prevents the **`CE-108255-1`** error popup when closing the game (`1` = enabled by default). |
 | **`pro_taa2u`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Uses standard TAA upscaling instead of PSSR on PS5 Pro — can improve FPS or reduce shimmering on trees/foliage. |
-| **`low_shadows`** | `0` / `1` | `0` | *(Experimental)* Lowers shadow resolution for extra FPS on both PS5 and PS5 Pro. |
-| **`low_volumetric`** | `0` / `1` | `0` | *(Experimental)* Lowers fog / volumetric lighting resolution for extra FPS on both PS5 and PS5 Pro. |
+| **`motion_blur`** | `0` / `1` | `1` | `0` disables motion blur; `1` keeps the game default. |
+| **`low_shadows`** | `0`–`3` | `0` | *(Experimental)* `1` lowers the shadow map tier; `2` also reduces soft-shadow filtering; `3` additionally disables dynamic and LOD ray-traced shadows. |
+| **`low_reflections`** | `0` / `1` | `0` | *(Experimental)* Reduces the environment reflection map from 256 to 128. |
+| **`low_volumetric`** | `0` / `1` | `0` | *(Experimental)* Lowers volumetric raymarch and lighting quality independently of reflection-map resolution. |
+| **`lod_scale`** | `0`, or `50`–`100` | `0` | *(Experimental)* Scales draw distance to the selected percentage; can reduce CPU and GPU load. |
+| **`low_bvh`** | `0` / `1` | `0` | *(Experimental)* Reduces ray-tracing BVH quality to lower CPU/GPU RT overhead. |
 | **`base_highres`** | `0` / `1` | `0` | *(Experimental, Base PS5)* Expands video memory on base PS5 at startup so you can test `res_pct` above `67` without crashing. |
 | **`daemon`** | `0` / `1` | `0` | `0` = runs once and closes after patching; `1` = stays in the background and automatically re-patches if you restart the game. |
 
@@ -104,11 +114,11 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 * Watches running `eboot.bin` processes strictly for `PPSA01547`, `PPSA29660`, and `PPSA38500` without touching memory of system apps or other titles.
 * Resolves the game's ASLR base address and verifies **64 bytes of surrounding context** at every patch site before writing (see [`src/gtavi-unlockfps.c`](src/gtavi-unlockfps.c) for exact RVAs).
 * **FPS Unlock & Delta-Time Speed Fix:** Patches both target FPS writer sites and lowers `fwTimer`'s minimum delta-time floor from `1/30s` to `1/3000s` (`0x39aec33e`) so gameplay runs at exact 1.0× speed at any framerate above 30 FPS.
-* **TAA2U & PSSR Render Resolution Scale:** Patches `TAA2U::Update()` (base PS5) and `PSSR::GetRenderDimensions()` (PS5 Pro) with even width/height rounding so `res_pct` scales internal resolution cleanly without RT reflection speckles.
+* **TAA2U & PSSR Render Resolution Scale:** Patches `TAA2U::Update()` (base PS5) and `PSSR::GetRenderDimensions()` (PS5 Pro). The selected internal width and height are aligned to multiples of four to avoid reflection-buffer edge artefacts at certain `res_pct` values.
 * **Weather fix (`weather_fix=1`):** Restores weather variation on `PPSA38500` AppVer `01.002.001`. The runtime patcher preflights all seven original byte signatures before writing and verifies each site by readback; mismatched or mixed states are skipped.
 * **Visual fixes (`no_vignette`, `no_depth_of_field`, `no_lens_flare`):** Optional ZiZc3 patches for `PPSA38500` AppVer `01.002.001`. Each option is an independent exact-byte group; unknown or mixed memory states are refused, and every write is checked by readback. All three default to `0` (off).
 * **Close-Game `CE-108255-1` Fix (`close_fix=1`):** Bypasses the synchronous `SAVEDATAA00` / `SPACECHECK00.dat` probe (`0x65742c0`) so closing GTAVI no longer triggers `CE-108255-1`.
-* **Early Boot Freeze & Optional Tweaks:** Uses `SIGSTOP`/`SIGCONT` before engine init when boot-time options are enabled (`pro_highres`, `base_highres`, `output_res`, `pro_rt_half`, `pro_taa2u`, `low_shadows`, `low_volumetric`, plus `refresh_hz=120` flip-rate dividers).
+* **Early Boot Freeze & Optional Tweaks:** Uses `SIGSTOP`/`SIGCONT` before engine init when boot-time options are enabled (`pro_highres`, `base_highres`, `output_res`, `pro_rt_half`, `pro_taa2u`, `motion_blur=0`, `low_shadows`, `low_reflections`, `low_volumetric`, `lod_scale`, `low_bvh`, plus `refresh_hz=120` flip-rate dividers).
 * Uses kernel DMAP page-table writes on FW >= 8.40, or `mdbg_copyin` on older firmwares.
 
 ## Building from Source
@@ -128,7 +138,7 @@ make
 ```
 
 ### GitHub Actions
-Every code push automatically builds the payload via [`.github/workflows/build.yml`](.github/workflows/build.yml), publishes the `.elf` to **Releases**, and updates `repo.json`.
+Every code push builds the payload via [`.github/workflows/build.yml`](.github/workflows/build.yml). Feature branches upload a CI artifact only; release publishing and `repo.json` updates are restricted to `main`.
 
 ## Credits
 

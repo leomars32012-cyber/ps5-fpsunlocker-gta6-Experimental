@@ -91,7 +91,7 @@ output_res=0
 pro_rt_half=1
 daemon=1
 ```
-* **`1920×1080` → PSSR 4K** with RT Reflections lowered from full-res (Tier 3) to half-res (matching base PS5) for maximum FPS while keeping PSSR and intact ocean water.
+* **`1920×1080` → PSSR 4K** with the PS5 Pro GlobalIlluminationQuality tier forced to Tier 0 across all four reader sites, reducing RT/GI workload while keeping PSSR and intact ocean water.
 
 ### 4. Above-Stock Resolution with Full RT *(Experimental)*
 ```ini
@@ -105,8 +105,31 @@ pro_highres=1
 ```
 * **`3072x1728` -> PSSR 4K** with full-res RT. `fps=40` needs forced 120 Hz (see preset 2); otherwise use `fps=30`, `refresh_hz=60`.
 * `pro_highres=1` enlarges the render heaps that cause the `67%+` crash (`0x08930da7`) and takes the memory from the main pool. Load the payload **before** starting GTAVI, or it falls back to `2532x1424`.
-* Sizes are rounded to even width/height; odd sizes (e.g. `2572x1447` at 67%) give green speckles in RT reflections.
+* Render dimensions are aligned to multiples of four to avoid reflection-buffer edge artefacts at certain `res_pct` values.
 * Up to `res_pct=90` tested clean. 85%+ dips below 30 FPS; 100% boots but leaves almost no main pool headroom.
+
+---
+
+## 120 Hz, 40 FPS & VRR Note
+
+- **Locked 40 FPS (`fps=40`, `refresh_hz=120`) does not require VRR:** On a forced 120 Hz signal, GTAVI uses a hardware `120 / 3` divider (`25.0 ms` per frame). As long as the selected settings sustain 40 FPS, frame pacing remains evenly divided even without VRR.
+- **PS5 VRR range is approximately `48–120 Hz`:** GTAVI does not provide native low-frame-rate compensation below 48 FPS. For VRR to smooth fluctuations continuously, use `fps=60` with settings that keep gameplay above 48 FPS (for example `res_pct=50` plus optional `low_shadows`, `low_volumetric`, `lod_scale`, or `pro_rt_half=1` on PS5 Pro).
+
+---
+
+## Approximate FPS Benchmarks
+
+These are approximate community-reported ranges, not guaranteed results. FPS varies significantly by location, scene complexity, game version, and console cooling:
+
+| Console | Settings Summary | Typical FPS | Notes |
+| --- | --- | --- | --- |
+| **PS5 Fat / Slim** | `fps=30`, `res_pct=50`, `output_res=0` | **Locked 30** | Lower internal resolution can reduce stock 30 FPS dips. |
+| **PS5 Fat / Slim** | `fps=40`, `res_pct=50`–`55`, `refresh_hz=120` | **Locked 40** | Requires forced 120 Hz; `low_shadows=2` or `low_volumetric=1` may help in dense city scenes. |
+| **PS5 Fat / Slim** | `fps=60`, `res_pct=50`, `output_res=0` | **~44–55+** | Add `low_shadows=2/3`, `low_volumetric=1`, or `lod_scale=80` to improve lows. |
+| **PS5 Fat / Slim** | `fps=60`, `res_pct=80`, `output_res=1440`, `base_highres=1` | **~26** | GPU-bound; `res_pct=75` is the more practical high-resolution target. |
+| **PS5 Pro** | `fps=60`, `res_pct=55`, `output_res=0` | **~50–60** | Recommended PSSR 4K balance. |
+| **PS5 Pro** | `fps=60`, `res_pct=50`, `pro_rt_half=1` | **~55–60** | Reported smoother 60 FPS behavior; verify your own scenes. |
+| **PS5 Pro** | `fps=40`, `res_pct=60`–`80`, `refresh_hz=120`, `pro_highres=1` | **Locked 40** | High-resolution mode; settings above 80% may reduce headroom. |
 
 ---
 
@@ -126,13 +149,23 @@ pro_highres=1
 
 ## Experimental GPU & Memory Tweaks *(v1.18)*
 
-All options below default to **`0` (off)** and can be combined with any preset above (load the payload **before** starting GTAVI):
+All options below default to **stock behavior** and can be combined with the presets above. Load the payload **before** starting GTAVI so boot-time patches and memory changes are applied before the game allocates its render resources.
 
-* **`pro_taa2u=1`** *(PS5 Pro)* — uses standard TAA upscaling instead of PSSR on PS5 Pro (can improve FPS or reduce shimmering on trees/foliage).
-* **`low_shadows=1`** *(PS5 & PS5 Pro)* — lowers shadow resolution for extra FPS.
-* **`low_volumetric=1`** *(PS5 & PS5 Pro)* — lowers fog / volumetric lighting resolution for extra FPS.
-* **`base_highres=1`** *(Base PS5)* — expands base PS5 video memory at startup so you can test `res_pct` above `67` without crashing (e.g. `output_res=1440` with `res_pct=75–100`).
+| Option | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `motion_blur` | `0` / `1` | `1` | `1` leaves motion blur at the game default; `0` disables it at both guarded read sites. |
+| `low_shadows` | `0`–`3` | `0` | `1` selects the 1280 shadow-map tier; `2` additionally forces the faster soft-shadow filter; `3` also disables dynamic and LOD ray-traced shadows. Level 3 retains ocean water and global illumination. |
+| `low_reflections` | `0` / `1` | `0` | Reduces the environment reflection-map resolution from 256 to 128. |
+| `low_volumetric` | `0` / `1` | `0` | Lowers both volumetric raymarch and volumetric lighting quality to tier 0. This is separate from `low_reflections`. |
+| `lod_scale` | `0`, or `50`–`100` | `0` | Sets draw distance to the requested percentage (`0` = stock). Lower values can reduce CPU and GPU load in dense scenes; values below 50 are rejected. |
+| `low_bvh` | `0` / `1` | `0` | Lowers ray-tracing BVH geometry-tree quality to reduce CPU and GPU RT overhead. |
+| `pro_rt_half` | `0` / `1` | `0` | *(PS5 Pro)* Applies the RT/GI quality-tier override at all four GlobalIlluminationQuality reader sites. |
+| `base_highres` | `0` / `1` | `0` | *(Base PS5)* Dynamically expands the transient render heap and heap #2 based on `res_pct`: the smaller expansion is used at or below 75%; the larger expansion is used above 75%. The added memory is taken from the shared main pool. |
+| `pro_highres` | `0` / `1` | `0` | *(PS5 Pro)* Expands the render heap for higher internal resolutions; requires early payload loading and 4K output. |
 
+**Memory caution:** These are experimental low-level changes. The heap options reduce the shared main pool to make room for render resources. Do not assume a higher resolution is stable solely because the payload reports that a heap patch was applied; validate game startup and sustained gameplay on the target console. No test in this guide requires running diagnostic commands on the console.
+
+---
 
 ## Experimental SITE1 Swapchain Cadence Override
 

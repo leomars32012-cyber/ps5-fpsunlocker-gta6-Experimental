@@ -5,6 +5,7 @@ on:
     paths-ignore:
       - 'README.md'
       - 'SETTINGS.md'
+      - 'SETUP.md'
       - 'repo.json'
       - 'icons.json'
   workflow_dispatch:
@@ -50,6 +51,7 @@ jobs:
           path: src/*.elf
 
       - name: Publish raw ELF to GitHub Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
