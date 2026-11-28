@@ -20,7 +20,7 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Usage
 
-1. Load `GTAVI UnlockFPS_v1.16.elf` through your Payload Manager (PLDMGR / `elfldr`).
+1. Load `GTAVI UnlockFPS_v1.17.elf` through your Payload Manager (PLDMGR / `elfldr`).
 2. A PS5 notification will appear confirming the payload is ready and waiting for GTAVI (`PPSA01547` / `PPSA29660` / `PPSA38500`) to launch *(up to 10 minutes in one-shot mode, or indefinitely when `daemon=1`)*.
 3. Start GTAVI *(load the payload **before** starting the game so `TAA2U` / `PSSR` scaling and optional buffer/RT settings apply before render targets are allocated)*.
 4. Once detected, the payload verifies the target code in memory, applies the patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
@@ -34,6 +34,7 @@ fps=60
 res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
+weather_fix=1
 output_res=0
 pro_rt_half=0
 daemon=0
@@ -53,6 +54,7 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Experimental independent SITE1 immediate override to `120` (`B8 78 00 00 00 90`). It is not equivalent to `refresh_hz=120`, does not force HDMI 120 Hz, and is not a complete 120 FPS unlock. Keep off unless specifically testing this site. |
+| **`weather_fix`** | `0` / `1` | `1` | Restores rain, storms, fog and seasonal weather on **GTA VI `PPSA38500`, AppVer `01.002.001`**. Uses seven exact original-byte checks and readback verification; unknown or mixed memory states are skipped. Set `0` to disable. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |
 | **`pro_rt_half`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Lowers Ray-Traced Reflections on PS5 Pro to base PS5 resolution for higher FPS while keeping PSSR and normal water. |
 | **`pro_highres`** | `0` / `1` | `0` | *(PS5 Pro, 4K output)* Expands PS5 Pro video memory at startup so you can use `res_pct` above `66` (up to `90` / native 4K) without crashing. |
@@ -97,6 +99,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 * Resolves the game's ASLR base address and verifies **64 bytes of surrounding context** at every patch site before writing (see [`src/gtavi-unlockfps.c`](src/gtavi-unlockfps.c) for exact RVAs).
 * **FPS Unlock & Delta-Time Speed Fix:** Patches both target FPS writer sites and lowers `fwTimer`'s minimum delta-time floor from `1/30s` to `1/3000s` (`0x39aec33e`) so gameplay runs at exact 1.0× speed at any framerate above 30 FPS.
 * **TAA2U & PSSR Render Resolution Scale:** Patches `TAA2U::Update()` (base PS5) and `PSSR::GetRenderDimensions()` (PS5 Pro) with even width/height rounding so `res_pct` scales internal resolution cleanly without RT reflection speckles.
+* **Weather fix (`weather_fix=1`):** Restores weather variation on `PPSA38500` AppVer `01.002.001`. The runtime patcher preflights all seven original byte signatures before writing and verifies each site by readback; mismatched or mixed states are skipped.
 * **Close-Game `CE-108255-1` Fix (`close_fix=1`):** Bypasses the synchronous `SAVEDATAA00` / `SPACECHECK00.dat` probe (`0x65742c0`) so closing GTAVI no longer triggers `CE-108255-1`.
 * **Early Boot Freeze & Optional Tweaks:** Uses `SIGSTOP`/`SIGCONT` before engine init when boot-time options are enabled (`pro_highres`, `base_highres`, `output_res`, `pro_rt_half`, `pro_taa2u`, `low_shadows`, `low_volumetric`, plus `refresh_hz=120` flip-rate dividers).
 * Uses kernel DMAP page-table writes on FW >= 8.40, or `mdbg_copyin` on older firmwares.
@@ -108,7 +111,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 chmod +x build.sh
 ./build.sh
 ```
-The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.16.elf`.
+The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.17.elf`.
 
 ### Local `ps5-payload-sdk`
 ```sh
@@ -125,4 +128,5 @@ Every code push automatically builds the payload via [`.github/workflows/build.y
 * **[armanate](https://github.com/armanate/rdr2-60fps-runtime-patcher)** — runtime payload architecture, process/context verification, and DMAP page-table write logic.
 * **[OverkillLabs3](https://github.com/OverkillLabs3)** — `pro_highres` PS5 Pro heap expansion, even render-resolution rounding (`compute_resolution`), and resolution unit tests ([PR #16](https://github.com/HSgod/ps5-fpsunlocker-gta6/pull/16)).
 * **Criminai** — additional `fwTimer` / region offsets referenced from the XML patch.
+* **[ZiZc3](https://github.com/ZiZc3/VI-Patch)** — seven-site Weather fix for GTA VI `PPSA38500` AppVer `01.002.001`.
 * **[Eizovoid](https://github.com/Eizovoid/gta-vi-ps5-patches)** — root-cause lead for the `CE-108255-1` close-game error (reimplemented here as a full `SPACECHECK00.dat` probe bypass).
