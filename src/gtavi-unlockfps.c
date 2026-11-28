@@ -475,6 +475,7 @@ static void load_settings(void) {
     char line[128];
     int saw_res_pct = 0;
     int saw_refresh_hz = 0;
+    int saw_site1_swapchain_cadence_120 = 0;
     int saw_output_res = 0;
     int saw_pro_rt_half = 0;
     int saw_daemon = 0;
@@ -490,6 +491,7 @@ static void load_settings(void) {
     g_target_fps = DEFAULT_FPS;
     g_res_pct = DEFAULT_RES_PCT;
     g_refresh_hz = DEFAULT_REFRESH_HZ;
+    g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
     g_output_res = DEFAULT_OUTPUT_RES;
     g_pro_rt_half = DEFAULT_PRO_RT_HALF;
     g_daemon = DEFAULT_DAEMON;
@@ -566,6 +568,10 @@ static void load_settings(void) {
             } else {
                 logmsg("WARN", "ignoring refresh_hz=%d (must be 60 or 120)", v);
             }
+        } else if (!strncmp(line, "site1_swapchain_cadence_120", 27)) {
+            saw_site1_swapchain_cadence_120 = 1;
+            if (v == 0 || v == 1) g_site1_swapchain_cadence_120 = (uint32_t)v;
+            else logmsg("WARN", "ignoring site1_swapchain_cadence_120=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "output_res", 10)) {
             saw_output_res = 1;
             if (v == 0 || v == 1080 || v == 1440) {
@@ -659,6 +665,10 @@ static void load_settings(void) {
                            "site1_swapchain_cadence_120=%u\\n", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
                 logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s",
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
+            }
+            if (!saw_site1_swapchain_cadence_120) {
+                fprintf(f, "# site1_swapchain_cadence_120: 0 = default cadence; 1 = experimental SITE1 immediate 120\\nsite1_swapchain_cadence_120=%u\\n", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
+                logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
             }
             if (!saw_output_res) {
                 fprintf(f, "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
