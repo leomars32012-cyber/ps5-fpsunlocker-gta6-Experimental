@@ -7,7 +7,7 @@
       "name": "GTA VI FPS Unlocker",
       "filename": "GTAVI UnlockFPS_v1.18.elf",
       "url": "https://github.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental/releases/download/v1.18/GTAVI.UnlockFPS_v1.18.elf",
-      "description": "Unlocks the 30 FPS cap, fixes delta-time speed, and adds customizable TAA2U/PSSR scaling, 120 Hz flip-rate support, background daemon mode, and an optional guarded weather fix for GTA VI PPSA38500 AppVer 01.002.001.",
+      "description": "Unlocks the 30 FPS cap, fixes delta-time, and adds customizable TAA2U/PSSR scaling, 120 Hz flip-rate support, optional guarded weather restoration, and optional No Vignette, No Depth of Field, and No Lens Flare visual fixes for GTA VI PPSA38500 AppVer 01.002.001.",
       "version": "v1.18",
       "last_update": "2026-11-28",
       "category": "Game Patches",
