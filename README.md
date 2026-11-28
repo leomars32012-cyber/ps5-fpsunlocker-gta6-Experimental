@@ -9,13 +9,13 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Download
 
-* **Direct download:** Grab the latest prebuilt `.elf` from [**Releases**](https://github.com/HSgod/ps5-fpsunlocker-gta6/releases/latest).
+* **Direct download:** Grab the latest prebuilt `.elf` from [**Releases**](https://github.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental/releases/latest).
 * **PS5 Payload Manager (auto-updates):**
   1. Open **PS5 Payload Manager** → **Settings** → enable **Multiple Payload Sources**.
   2. Go to **Manage Sources** → **+ Add Source**.
   3. Paste:
      ```
-     https://raw.githubusercontent.com/HSgod/ps5-fpsunlocker-gta6/main/repo.json
+     https://raw.githubusercontent.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental/main/repo.json
      ```
 
 ## Usage
