@@ -1708,8 +1708,12 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
-    if (g_weather_fix && apply_weather_fix(pid, base, &weather_alr)) {
-        logmsg("WARN", "weather_fix not applied; this patch requires exact original bytes from AppVer 01.002.001");
+    if (g_weather_fix) {
+        if (strcmp(titleid, "PPSA38500")) {
+            logmsg("INFO", "weather_fix skipped: the source XML targets PPSA38500 only");
+        } else if (apply_weather_fix(pid, base, &weather_alr)) {
+            logmsg("WARN", "weather_fix not applied; exact original bytes for AppVer 01.002.001 are required");
+        }
     }
 
     if (apply_site(pid, base, &b->fps[0], &already1) ||
