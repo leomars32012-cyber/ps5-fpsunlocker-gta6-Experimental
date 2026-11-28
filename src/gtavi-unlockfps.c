@@ -1,3 +1,4 @@
+/* Main-branch v1.18 release-asset restoration trigger; no runtime effect. */
 /* gtavi-unlockfps.c -- runtime FPS unlock, render scale, and optional visual fixes
  * for Grand Theft Auto VI (PPSA38500) on a jailbroken PS5.
  *
