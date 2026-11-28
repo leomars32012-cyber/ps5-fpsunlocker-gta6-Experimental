@@ -27,6 +27,23 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Configuration
 
+The v1.18 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
+
+### Option groups at a glance
+
+| Group | Options | Purpose |
+| --- | --- | --- |
+| **FPS & resolution** | `fps`, `res_pct`, `refresh_hz`, `output_res` | FPS target, internal render scale, 60/120 Hz timing, and optional 1440p/1080p output. |
+| **PS5 Pro** | `pro_highres`, `pro_rt_half`, `pro_taa2u` | Optional render-heap expansion, lower RT/GI quality tier, or TAA2U instead of PSSR. |
+| **Performance / graphics** | `motion_blur`, `low_shadows`, `low_reflections`, `low_volumetric`, `lod_scale`, `low_bvh` | Optional reductions to motion blur, shadow quality, reflection resolution, volumetric quality, draw distance, and RT BVH quality. |
+| **Base PS5 high resolution** | `base_highres` | Experimental heap expansion for higher internal resolution on base PS5. |
+| **Fork-specific / guarded** | `site1_swapchain_cadence_120`, `weather_fix`, `no_vignette`, `no_depth_of_field`, `no_lens_flare` | Isolated experimental cadence override and optional weather / visual fixes. |
+| **Stability / runtime** | `close_fix`, `daemon` | Game-close error fix and one-shot or persistent background operation. |
+
+The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`, `close_fix=1`, `motion_blur=1`, and `0` for the other optional tweaks. Therefore, weather restoration and the close-game fix are enabled by default; the visual fixes, performance reductions, heap expansions, Pro alternatives, and SITE1 override are opt-in.
+
+**Version guards matter:** `weather_fix`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. The payload checks expected memory bytes and verifies writes; a mismatch causes the relevant patch to be skipped. A setting in the config is not a promise that a patch will apply to a different title or game build.
+
 See **[SETUP.md](SETUP.md)** for the complete v1.18 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
 
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
