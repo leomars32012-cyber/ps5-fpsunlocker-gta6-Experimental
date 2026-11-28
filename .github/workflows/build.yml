@@ -109,7 +109,11 @@ jobs:
             import json, sys
             tag, fname, url, sha, today = sys.argv[1:6]
             with open("repo.json", "r") as f:
-                data = json.load(f)
+                raw = f.read()
+            # Repair a previous publisher's literal backslash-n suffix if present.
+            if raw.endswith("\\n"):
+                raw = raw[:-2]
+            data = json.loads(raw)
             p = data["payloads"][0]
             p["version"] = tag
             p["filename"] = fname
