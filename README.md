@@ -33,6 +33,7 @@ On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 fps=60
 res_pct=50
 refresh_hz=60
+site1_swapchain_cadence_120=0
 output_res=0
 pro_rt_half=0
 daemon=0
@@ -51,6 +52,7 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 | **`fps`** | `30`–`120` | `60` | Target framerate cap. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
+| **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Experimental independent SITE1 immediate override to `120` (`B8 78 00 00 00 90`). It is not equivalent to `refresh_hz=120`, does not force HDMI 120 Hz, and is not a complete 120 FPS unlock. Keep off unless specifically testing this site. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |
 | **`pro_rt_half`** | `0` / `1` | `0` | *(Experimental, PS5 Pro)* Lowers Ray-Traced Reflections on PS5 Pro to base PS5 resolution for higher FPS while keeping PSSR and normal water. |
 | **`pro_highres`** | `0` / `1` | `0` | *(PS5 Pro, 4K output)* Expands PS5 Pro video memory at startup so you can use `res_pct` above `66` (up to `90` / native 4K) without crashing. |
