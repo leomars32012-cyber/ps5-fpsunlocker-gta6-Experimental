@@ -550,7 +550,7 @@ static uint32_t g_low_bvh = DEFAULT_LOW_BVH;
 static uint32_t g_motion_blur = DEFAULT_MOTION_BLUR;
 static uint32_t g_low_volumetric = DEFAULT_LOW_VOLUMETRIC;
 static uint32_t g_base_highres = DEFAULT_BASE_HIGHRES;
-static float g_scale;            /* final render scale (even width and height) */
+static float g_scale;            /* final render scale (width and height aligned to multiples of four) */
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
 static uint32_t g_heap_pages;      /* 0 = leave the heap stock */
 
@@ -689,14 +689,18 @@ static void load_settings(void) {
                        "# no_depth_of_field: 0 = stock (default), 1 = disable depth of field (PPSA38500 01.002.001)\n"
                        "# no_lens_flare: 0 = stock (default), 1 = disable lens flare (PPSA38500 01.002.001)\n"
                        "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
-                       "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
+                       "# pro_rt_half: 0 = stock (default), 1 = lower PS5 Pro RT/GI quality across all four readers (experimental)\n"
                        "# daemon: 0 = one-shot (default), 1 = stay in background and re-patch on game restarts\n"
-                       "# pro_highres: 0 = off (default), 1 = PS5 Pro res_pct above stock (up to ~90%%/4K, needs 4K output)\n"
+                       "# pro_highres: 0 = off (default), 1 = PS5 Pro render-heap expansion for higher res_pct (4K output)\n"
                        "# close_fix: 1 = fix CE-108255-1 on game close (default), 0 = stock\n"
                        "# pro_taa2u: 0 = stock PSSR on PS5 Pro (default), 1 = switch PS5 Pro to TAA2U (experimental)\n"
-                       "# low_shadows: 0 = stock (default), 1 = lower Shadow Map resolution tier to 1280 (experimental)\n"
-                       "# low_volumetric: 0 = stock (default), 1 = lower volumetric/reflection map 256 -> 128 (experimental)\n"
-                       "# base_highres: 0 = off (default), 1 = base PS5 heap expansion for higher res_pct (experimental)\n"
+                       "# motion_blur: 1 = stock (default), 0 = disable motion blur (experimental)\n"
+                       "# low_shadows: 0 = stock, 1 = 1280 map, 2 = faster soft shadows, 3 = disable dynamic/LOD RT shadows\n"
+                       "# low_reflections: 0 = stock (default), 1 = reflection map 256 -> 128\n"
+                       "# low_volumetric: 0 = stock (default), 1 = lower volumetric raymarch + lighting quality\n"
+                       "# lod_scale: 0 = stock, 50..100 = draw distance percentage (experimental)\n"
+                       "# low_bvh: 0 = stock (default), 1 = lower RT BVH quality (experimental)\n"
+                       "# base_highres: 0 = off, 1 = dynamic Base PS5 heap expansion selected by res_pct (experimental)\n"
                        "fps=%u\n"
                        "res_pct=%u\n"
                        "refresh_hz=%u\n"
