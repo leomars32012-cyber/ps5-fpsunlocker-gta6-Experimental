@@ -5,6 +5,7 @@ on:
     paths-ignore:
       - 'README.md'
       - 'SETTINGS.md'
+      - 'SETUP.md'
       - 'repo.json'
       - 'icons.json'
   workflow_dispatch:
