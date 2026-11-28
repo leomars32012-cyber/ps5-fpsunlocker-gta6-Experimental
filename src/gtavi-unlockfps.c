@@ -15,6 +15,7 @@
  *   - when res_pct > 0 (25..100), patches TAA2U::Update() (0x62eadc0, 18 bytes)
  *     to set the internal render scale float before TAA2U upscaling (all other
  *     graphics quality settings remain 100% stock),
+ *   - restores weather variation on the supported 01.002.001 build using seven exact-byte guarded sites,
  *   - uses DMAP page-table writes on FW >= 8.40 (or mdbg_copyin on older FW),
  *     verifies readback, shows PS5 notifications, writes a log, and exits.
  */
@@ -43,7 +44,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.16"
+#define TOOL_VERSION "1.17"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -71,6 +72,10 @@ static const char *const WANT_TITLE_IDS[] = {
 /* Experimental independent override of SITE1's immediate to 120 (0x78).
  * Does not force HDMI 120 Hz and does not replace refresh_hz's six-site path. */
 #define DEFAULT_SITE1_SWAPCHAIN_CADENCE_120 0u
+
+/* ZiZc3 Weather fix for PPSA38500 AppVer 01.002.001. Exact original bytes
+ * are checked at all seven sites before any write. */
+#define DEFAULT_WEATHER_FIX 1u
 
 /* Optional swapchain output buffer resolution:
  * 0 = stock 4K (3840x2160), 1440 = 2560x1440, 1080 = 1920x1080 (experimental). */
@@ -390,6 +395,7 @@ static uint32_t g_target_fps = DEFAULT_FPS;
 static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
 static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
+static uint32_t g_weather_fix = DEFAULT_WEATHER_FIX;
 static uint32_t g_output_res = DEFAULT_OUTPUT_RES;
 static uint32_t g_pro_rt_half = DEFAULT_PRO_RT_HALF;
 static uint32_t g_daemon = DEFAULT_DAEMON;
@@ -481,6 +487,7 @@ static void load_settings(void) {
     int saw_res_pct = 0;
     int saw_refresh_hz = 0;
     int saw_site1_swapchain_cadence_120 = 0;
+    int saw_weather_fix = 0;
     int saw_output_res = 0;
     int saw_pro_rt_half = 0;
     int saw_daemon = 0;
@@ -497,6 +504,7 @@ static void load_settings(void) {
     g_res_pct = DEFAULT_RES_PCT;
     g_refresh_hz = DEFAULT_REFRESH_HZ;
     g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
+    g_weather_fix = DEFAULT_WEATHER_FIX;
     g_output_res = DEFAULT_OUTPUT_RES;
     g_pro_rt_half = DEFAULT_PRO_RT_HALF;
     g_daemon = DEFAULT_DAEMON;
@@ -517,6 +525,7 @@ static void load_settings(void) {
                        "#   0 = stock, 50 = 1080p (default), 55/60 = middle ground, 25..49 = experimental\n"
                        "# refresh_hz: 60 = stock (default), 120 = use when forcing 120 Hz via PS Patch System\n"
                        "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\n"
+                       "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\n"
                        "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
                        "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
                        "# daemon: 0 = one-shot (default), 1 = stay in background and re-patch on game restarts\n"
@@ -530,6 +539,7 @@ static void load_settings(void) {
                        "res_pct=%u\n"
                        "refresh_hz=%u\n"
                        "site1_swapchain_cadence_120=%u\n"
+                       "weather_fix=%u\n"
                        "output_res=%u\n"
                        "pro_rt_half=%u\n"
                        "daemon=%u\n"
@@ -540,7 +550,8 @@ static void load_settings(void) {
                        "low_volumetric=%u\n"
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
-                       DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
+                       DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
+                       DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
                        DEFAULT_LOW_SHADOWS, DEFAULT_LOW_VOLUMETRIC, DEFAULT_BASE_HIGHRES);
             fclose(f);
@@ -579,6 +590,10 @@ static void load_settings(void) {
             saw_site1_swapchain_cadence_120 = 1;
             if (v == 0 || v == 1) g_site1_swapchain_cadence_120 = (uint32_t)v;
             else logmsg("WARN", "ignoring site1_swapchain_cadence_120=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "weather_fix", 11)) {
+            saw_weather_fix = 1;
+            if (v == 0 || v == 1) g_weather_fix = (uint32_t)v;
+            else logmsg("WARN", "ignoring weather_fix=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "output_res", 10)) {
             saw_output_res = 1;
             if (v == 0 || v == 1080 || v == 1440) {
@@ -647,7 +662,8 @@ static void load_settings(void) {
     }
     fclose(f);
 
-    if (!saw_res_pct || !saw_refresh_hz || !saw_site1_swapchain_cadence_120 || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
+    if (!saw_res_pct || !saw_refresh_hz || !saw_site1_swapchain_cadence_120 ||
+        !saw_weather_fix || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_low_volumetric || !saw_base_highres) {
         f = fopen(CONF_PATH, "a");
@@ -673,6 +689,11 @@ static void load_settings(void) {
                         DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
                 logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s",
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
+            }
+            if (!saw_weather_fix) {
+                fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\\n"
+                           "weather_fix=%u\\n", DEFAULT_WEATHER_FIX);
+                logmsg("INFO", "appended default weather_fix=%u to %s", DEFAULT_WEATHER_FIX, CONF_PATH);
             }
             if (!saw_output_res) {
                 fprintf(f, "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
@@ -920,6 +941,90 @@ static int apply_site(uint32_t pid, uint64_t base, const struct patch_site *s,
 
 /* Update live RAM globals so both the FPS unlock and normal 1.0x game speed
  * (fwTimer min delta-time floor) take effect immediately, even mid-session. */
+/* Weather fix by ZiZc3 (VI-Patch, PPSA38500 v01.002.001).
+ * RVAs and exact original/replacement bytes are from src/patches.h, which
+ * records originals from the 01.002.001 dump. Keep the source table order. */
+struct exact_patch_site {
+    const char *name;
+    uint32_t rva;
+    uint8_t len;
+    uint8_t original[9];
+    uint8_t patch[9];
+};
+
+static const struct exact_patch_site WEATHER_FIX_SITES[] = {
+    { "weather_749f", 0x14e749fu, 4u,
+      {0x41,0x8b,0x0c,0x90}, {0x89,0xd1,0x66,0x90} },
+    { "weather_744d", 0x14e744du, 3u,
+      {0x8d,0x42,0xff}, {0x8d,0x42,0x72} },
+    { "weather_7445", 0x14e7445u, 4u,
+      {0x41,0x8b,0x04,0x90}, {0x89,0xd0,0x66,0x90} },
+    { "weather_7439", 0x14e7439u, 5u,
+      {0x4c,0x8b,0x44,0xfe,0x08}, {0x0f,0x1f,0x44,0x00,0x00} },
+    { "weather_7435", 0x14e7435u, 4u,
+      {0x41,0x89,0x57,0x08}, {0x0f,0x1f,0x40,0x00} },
+    { "weather_742c", 0x14e742cu, 6u,
+      {0x44,0x0f,0xb7,0x4c,0xfe,0x10}, {0x41,0xb9,0xb5,0x00,0x00,0x00} },
+    { "weather_7421", 0x14e7421u, 9u,
+      {0x48,0x8b,0x74,0xd6,0x08,0x48,0x8d,0x3c,0xbf},
+      {0x6b,0xc0,0x43,0x66,0x0f,0x1f,0x44,0x00,0x00} }
+};
+
+/* Preflight the complete group before writing. All seven sites must be
+ * original, or all seven must already contain the replacement. Unknown or
+ * mixed state is refused; this prevents blind writes and partial re-patching. */
+static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
+    const size_t n = sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]);
+    uint8_t cur[9];
+    size_t i;
+    int all_original = 1;
+    int all_patched = 1;
+
+    *already_active = 0;
+    for (i = 0; i < n; i++) {
+        const struct exact_patch_site *site = &WEATHER_FIX_SITES[i];
+        if (proc_read(pid, base + site->rva, cur, site->len)) {
+            logmsg("WARN", "weather_fix: read failed at RVA 0x%x", site->rva);
+            return -1;
+        }
+        if (!memcmp(cur, site->original, site->len)) {
+            all_patched = 0;
+        } else if (!memcmp(cur, site->patch, site->len)) {
+            all_original = 0;
+        } else {
+            logmsg("WARN", "weather_fix: byte signature mismatch at %s (RVA 0x%x); group skipped",
+                   site->name, site->rva);
+            return -1;
+        }
+    }
+
+    if (all_patched) {
+        *already_active = 1;
+        logmsg("OK", "weather_fix: all seven 01.002.001 sites already patched");
+        return 0;
+    }
+    if (!all_original) {
+        logmsg("WARN", "weather_fix: mixed original/patched state; group skipped without writes");
+        return -1;
+    }
+
+    for (i = 0; i < n; i++) {
+        const struct exact_patch_site *site = &WEATHER_FIX_SITES[i];
+        if (proc_write(pid, base + site->rva, site->patch, site->len)) {
+            logmsg("WARN", "weather_fix: write failed at %s (RVA 0x%x)", site->name, site->rva);
+            return -1;
+        }
+        if (proc_read(pid, base + site->rva, cur, site->len) ||
+            memcmp(cur, site->patch, site->len)) {
+            logmsg("WARN", "weather_fix: readback failed at %s (RVA 0x%x)", site->name, site->rva);
+            return -1;
+        }
+        logmsg("OK", "weather_fix: patched %s at RVA 0x%x", site->name, site->rva);
+    }
+    logmsg("OK", "weather_fix: all seven 01.002.001 sites applied");
+    return 0;
+}
+
 static void update_live_globals(uint32_t pid, uint64_t base) {
     uint32_t cur_us = 0;
     uint32_t want_us = 1000000u / g_target_fps;
@@ -1055,6 +1160,8 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", 120Hz");
     if (g_site1_swapchain_cadence_120)
         len += (size_t)snprintf(buf + len, sz - len, ", SITE1 cadence 120");
+    if (g_weather_fix)
+        len += (size_t)snprintf(buf + len, sz - len, ", Weather");
     if (g_output_res == 1440 || g_output_res == 1080)
         len += (size_t)snprintf(buf + len, sz - len, ", Out %up", g_output_res);
     if (g_pro_rt_half)
@@ -1502,7 +1609,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int taa2u_applied = 0, taa2u_alr = 0;
     int hz_alr = 0, out_alr = 0, rt_half_alr = 0;
     int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_vol_alr = 0;
-    int site1_cadence_alr = 0;
+    int site1_cadence_alr = 0, weather_alr = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[128];
     int match;
@@ -1601,6 +1708,10 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
+    if (g_weather_fix && apply_weather_fix(pid, base, &weather_alr)) {
+        logmsg("WARN", "weather_fix not applied; this patch requires exact original bytes from AppVer 01.002.001");
+    }
+
     if (apply_site(pid, base, &b->fps[0], &already1) ||
         apply_site(pid, base, &b->fps[1], &already2)) {
         notify("write failed. Restart GTAVI and check %s", LOG_PATH);
@@ -1648,6 +1759,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 
     format_opt_flags(flags, sizeof(flags));
     if (already1 && already2 && (!g_site1_swapchain_cadence_120 || site1_cadence_alr) &&
+        (!g_weather_fix || weather_alr) &&
         (!g_res_pct || taa2u_alr) &&
         (g_refresh_hz != 120 || hz_alr) && (!g_output_res || out_alr) &&
         (!g_pro_rt_half || rt_half_alr) && (!g_close_fix || close_alr) &&
@@ -1690,8 +1802,8 @@ int main(void) {
     }
     log_open();
     load_settings();
-    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120,
+    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix,
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
@@ -1770,8 +1882,8 @@ int main(void) {
             if (!first_session) {
                 load_settings();
                 build_patches(&patches);
-                logmsg("INFO", "reloaded settings for new launch (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-                       g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120,
+                logmsg("INFO", "reloaded settings for new launch (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+                       g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix,
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
