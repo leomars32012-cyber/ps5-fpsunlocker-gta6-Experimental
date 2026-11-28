@@ -124,7 +124,7 @@ pro_highres=1
 
 ---
 
-## Experimental GPU & Memory Tweaks *(v1.17)*
+## Experimental GPU & Memory Tweaks *(v1.18)*
 
 All options below default to **`0` (off)** and can be combined with any preset above (load the payload **before** starting GTAVI):
 
@@ -156,3 +156,19 @@ weather_fix=1
 Set `weather_fix=0` to disable it. The runtime patcher checks the original bytes at all seven sites before making any change, then verifies every write by reading it back. It skips the group if a site does not match the supported original bytes or if memory is already in a mixed original/patched state. If all seven replacements are already present, it recognizes the fix as already applied.
 
 This setting does not alter FPS, render resolution, or the swapchain cadence options. It is version-specific; do not assume it applies to other title IDs or game versions.
+
+## Visual Effects Fixes *(GTA VI PPSA38500, AppVer 01.002.001)*
+
+These three optional settings reproduce ZiZc3's visual patch groups. They default to `0` (off), can be enabled independently, and are appended automatically to an existing `fps.txt` if the keys are missing:
+
+```ini
+no_vignette=1
+no_depth_of_field=1
+no_lens_flare=1
+```
+
+- `no_vignette=1` removes the vignette at the two upstream-identified sites used for driving/aiming.
+- `no_depth_of_field=1` disables depth of field through the upstream one-byte setting change.
+- `no_lens_flare=1` applies all three upstream lens-flare sites. The upstream `patches.h` comment says the selected timecycle slot is shared by `PhotoMode_LensFlaresMin` and `PhotoMode_BloomMin`; treat the exact visual scope as something to check in-game, rather than assuming bloom is unaffected.
+
+The runtime patcher checks every site's exact original bytes before writing, accepts an already-patched group, refuses unknown or mixed group states, and verifies every write by readback. These options are restricted to title ID `PPSA38500` and the original signatures published for AppVer `01.002.001`; a byte mismatch skips that entire option. They do not guarantee a frame-rate gain.
