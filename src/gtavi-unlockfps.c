@@ -1383,13 +1383,6 @@ struct patch_bundle {
     struct patch_site motion_blur[2];
 };
 
-static int is_site_patched(uint32_t pid, uint64_t base, const struct patch_site *s) {
-    uint8_t cur[24];
-    if (proc_read(pid, base + s->rva, cur, s->len))
-        return 0;
-    return !memcmp(cur, s->patch, s->len);
-}
-
 /* Verify ALL sites in a group (which may have overlapping 64-byte contexts)
  * before writing ANY of them. Returns 1 if all sites were applied or already
  * patched, 0 on mismatch or write failure. */
