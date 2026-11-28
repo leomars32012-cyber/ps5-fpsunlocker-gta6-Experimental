@@ -91,7 +91,7 @@ output_res=0
 pro_rt_half=1
 daemon=1
 ```
-* **`1920×1080` → PSSR 4K** with RT Reflections lowered from full-res (Tier 3) to half-res (matching base PS5) for maximum FPS while keeping PSSR and intact ocean water.
+* **`1920×1080` → PSSR 4K** with the PS5 Pro GlobalIlluminationQuality tier forced to Tier 0 across all four reader sites, reducing RT/GI workload while keeping PSSR and intact ocean water.
 
 ### 4. Above-Stock Resolution with Full RT *(Experimental)*
 ```ini
