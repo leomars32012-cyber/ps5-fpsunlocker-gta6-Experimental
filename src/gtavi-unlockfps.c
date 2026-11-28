@@ -68,6 +68,10 @@ static const char *const WANT_TITLE_IDS[] = {
 /* Refresh rate assumed by sceVideoOutSetFlipRate divider (60 = stock, 120 = forced 120 Hz). */
 #define DEFAULT_REFRESH_HZ  60u
 
+/* Experimental independent override of SITE1's immediate to 120 (0x78).
+ * Does not force HDMI 120 Hz and does not replace refresh_hz's six-site path. */
+#define DEFAULT_SITE1_SWAPCHAIN_CADENCE_120 0u
+
 /* Optional swapchain output buffer resolution:
  * 0 = stock 4K (3840x2160), 1440 = 2560x1440, 1080 = 1920x1080 (experimental). */
 #define DEFAULT_OUTPUT_RES  0u
@@ -385,6 +389,7 @@ static struct timespec g_t0;
 static uint32_t g_target_fps = DEFAULT_FPS;
 static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
+static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
 static uint32_t g_output_res = DEFAULT_OUTPUT_RES;
 static uint32_t g_pro_rt_half = DEFAULT_PRO_RT_HALF;
 static uint32_t g_daemon = DEFAULT_DAEMON;
@@ -511,6 +516,7 @@ static void load_settings(void) {
                        "# res_pct: internal TAA2U (PS5) / PSSR (PS5 Pro) resolution %% of output:\n"
                        "#   0 = stock, 50 = 1080p (default), 55/60 = middle ground, 25..49 = experimental\n"
                        "# refresh_hz: 60 = stock (default), 120 = use when forcing 120 Hz via PS Patch System\n"
+                       "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\n"
                        "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
                        "# pro_rt_half: 0 = stock (default), 1 = PS5 Pro half-res RT Reflections (experimental)\n"
                        "# daemon: 0 = one-shot (default), 1 = stay in background and re-patch on game restarts\n"
@@ -523,6 +529,7 @@ static void load_settings(void) {
                        "fps=%u\n"
                        "res_pct=%u\n"
                        "refresh_hz=%u\n"
+                       "site1_swapchain_cadence_120=%u\n"
                        "output_res=%u\n"
                        "pro_rt_half=%u\n"
                        "daemon=%u\n"
@@ -533,7 +540,7 @@ static void load_settings(void) {
                        "low_volumetric=%u\n"
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
-                       DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
+                       DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
                        DEFAULT_LOW_SHADOWS, DEFAULT_LOW_VOLUMETRIC, DEFAULT_BASE_HIGHRES);
             fclose(f);
@@ -662,13 +669,10 @@ static void load_settings(void) {
             }
             if (!saw_site1_swapchain_cadence_120) {
                 fprintf(f, "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\\n"
-                           "site1_swapchain_cadence_120=%u\\n", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
+                           "site1_swapchain_cadence_120=%u\\n",
+                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
                 logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s",
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
-            }
-            if (!saw_site1_swapchain_cadence_120) {
-                fprintf(f, "# site1_swapchain_cadence_120: 0 = default cadence; 1 = experimental SITE1 immediate 120\\nsite1_swapchain_cadence_120=%u\\n", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120);
-                logmsg("INFO", "appended default site1_swapchain_cadence_120=%u to %s", DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, CONF_PATH);
             }
             if (!saw_output_res) {
                 fprintf(f, "# output_res: 0 = stock 4K (default), 1440 = 2560x1440, 1080 = 1920x1080 (experimental)\n"
@@ -1049,6 +1053,8 @@ static void format_opt_flags(char *buf, size_t sz) {
     buf[0] = '\0';
     if (g_refresh_hz == 120)
         len += (size_t)snprintf(buf + len, sz - len, ", 120Hz");
+    if (g_site1_swapchain_cadence_120)
+        len += (size_t)snprintf(buf + len, sz - len, ", SITE1 cadence 120");
     if (g_output_res == 1440 || g_output_res == 1080)
         len += (size_t)snprintf(buf + len, sz - len, ", Out %up", g_output_res);
     if (g_pro_rt_half)
@@ -1496,6 +1502,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int taa2u_applied = 0, taa2u_alr = 0;
     int hz_alr = 0, out_alr = 0, rt_half_alr = 0;
     int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_vol_alr = 0;
+    int site1_cadence_alr = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[128];
     int match;
@@ -1594,20 +1601,19 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
+    if (apply_site(pid, base, &b->fps[0], &already1) ||
+        apply_site(pid, base, &b->fps[1], &already2)) {
+        notify("write failed. Restart GTAVI and check %s", LOG_PATH);
+        return EXIT_WRITE_FAIL;
+    }
+
     if (g_site1_swapchain_cadence_120) {
-        int site1_cadence_alr = 0;
         if (verify_site(pid, base, &b->site1_swapchain_cadence_120) != 1) {
             logmsg("WARN", "SITE1_SwapchainCadence_120 context mismatch; override skipped");
         } else if (apply_site(pid, base, &b->site1_swapchain_cadence_120,
                               &site1_cadence_alr)) {
             logmsg("WARN", "SITE1_SwapchainCadence_120 write failed");
         }
-    }
-
-    if (apply_site(pid, base, &b->fps[0], &already1) ||
-        apply_site(pid, base, &b->fps[1], &already2)) {
-        notify("write failed. Restart GTAVI and check %s", LOG_PATH);
-        return EXIT_WRITE_FAIL;
     }
 
     if (verify_site(pid, base, &b->timestep) == 1) {
@@ -1641,7 +1647,8 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     logmsg("OK", "all patches applied in %lu ms", elapsed_ms() - found_ms);
 
     format_opt_flags(flags, sizeof(flags));
-    if (already1 && already2 && (!g_res_pct || taa2u_alr) &&
+    if (already1 && already2 && (!g_site1_swapchain_cadence_120 || site1_cadence_alr) &&
+        (!g_res_pct || taa2u_alr) &&
         (g_refresh_hz != 120 || hz_alr) && (!g_output_res || out_alr) &&
         (!g_pro_rt_half || rt_half_alr) && (!g_close_fix || close_alr) &&
         (!g_pro_taa2u || pro_taa2u_alr) && (!g_low_shadows || low_shad_alr) &&
