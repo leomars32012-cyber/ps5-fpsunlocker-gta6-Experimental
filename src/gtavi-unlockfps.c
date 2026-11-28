@@ -1430,6 +1430,16 @@ static int apply_site_group(uint32_t pid, uint64_t base,
     return 1;
 }
 
+static void apply_optional_site(uint32_t pid, uint64_t base,
+                                const struct patch_site *s, int *already) {
+    if (verify_site(pid, base, s) == 1) {
+        if (apply_site(pid, base, s, already))
+            logmsg("WARN", "%s write failed", s->name);
+    } else {
+        logmsg("WARN", "%s context mismatch", s->name);
+    }
+}
+
 static void format_opt_flags(char *buf, size_t sz) {
     size_t len = 0;
     buf[0] = '\0';
@@ -2017,6 +2027,8 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int taa2u_applied = 0, taa2u_alr = 0;
     int hz_alr = 0, out_alr = 0, rt_half_alr = 0;
     int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_shad2_alr = 0, rt_shad_alr = 0;
+    int site1_cadence_alr = 0, weather_alr = 0, vignette_alr = 0;
+    int depth_of_field_alr = 0, lens_flare_alr = 0;
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[160];
