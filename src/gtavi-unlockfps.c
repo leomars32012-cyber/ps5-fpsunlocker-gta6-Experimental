@@ -1,24 +1,23 @@
-/* gtavi-unlockfps.c -- runtime FPS unlock, render scale, and optional visual fixes
- * for Grand Theft Auto VI (PPSA38500) on a jailbroken PS5.
+/* gtavi-unlockfps.c -- runtime FPS unlocker, resolution scaler, and optional
+ * performance / visual patcher for Grand Theft Auto VI
+ * (PPSA01547 / PPSA29660 / PPSA38500) on jailbroken PS5 / PS5 Pro.
  *
- * What this payload does (and nothing else):
- *   - loads settings from /data/gtavi-unlockfps/fps.txt (defaults: fps=60,
- *     res_pct=50 [1080p internal on 4K via TAA2U]; stock PS5 is 67% / 1440p),
- *   - waits up to 10 minutes for PPSA38500 (eboot.bin) to start without
- *     touching memory of any other app or system process,
- *   - resolves eboot.bin's ASLR base address and verifies 64 bytes of context
- *     around each target site before writing anything,
- *   - unlocks the 30 FPS cap (0x3f73e51, 0x40d2be1) and updates live
- *     g_TargetFrameTimeUs / g_RequestedFrameLock globals in RAM,
- *   - fixes game speed-up above 30 FPS by lowering fwTimer's minimum delta-time
- *     floor from 1/30s to 1ms (0x3f73ecd, 0xabab49c, 0xabab4a0),
- *   - when res_pct > 0 (25..100), patches TAA2U::Update() (0x62eadc0, 18 bytes)
- *     to set the internal render scale float before TAA2U upscaling (all other
- *     graphics quality settings remain 100% stock),
- *   - restores weather variation on PPSA38500 AppVer 01.002.001 using exact-byte guarded sites,
- *   - optionally removes vignette, depth of field, and lens flare on that same supported build,
+ * What this payload does:
+ *   - loads fps.txt settings and watches only supported GTAVI eboot.bin processes,
+ *     without touching memory of other apps or system processes,
+ *   - resolves the eboot ASLR base and verifies 64 bytes of context at patch sites,
+ *   - unlocks the 30 FPS cap, corrects fwTimer's delta-time floor to 1/3000s,
+ *     and updates the live frame-time / frame-lock globals,
+ *   - scales TAA2U (PS5) and PSSR (PS5 Pro), aligning internal dimensions to
+ *     multiples of four to avoid reflection-buffer edge artefacts,
+ *   - supports guarded boot-time options: 120 Hz, output resolution, Pro RT/GI
+ *     quality, Pro TAA2U, motion blur, shadows 1-3, reflections, volumetrics,
+ *     draw distance, BVH quality, and dynamic Base / Pro heap expansion,
+ *   - retains the Experimental fork's guarded weather restoration and optional
+ *     no-vignette, no-depth-of-field, no-lens-flare patches for PPSA38500
+ *     AppVer 01.002.001, plus the independent SITE1 cadence override,
  *   - uses DMAP page-table writes on FW >= 8.40 (or mdbg_copyin on older FW),
- *     verifies readback, shows PS5 notifications, writes a log, and exits.
+ *     verifies patch readback, logs activity, and supports daemon mode.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -88,8 +87,8 @@ static const char *const WANT_TITLE_IDS[] = {
  * 0 = stock 4K (3840x2160), 1440 = 2560x1440, 1080 = 1920x1080 (experimental). */
 #define DEFAULT_OUTPUT_RES  0u
 
-/* Experimental PS5 Pro Half-Res RT Reflections (lowers Tier 3 -> base PS5 Tier 0):
- * 0 = stock (default), 1 = half-res RT Reflections on PS5 Pro. */
+/* Experimental PS5 Pro GlobalIlluminationQuality override:
+ * 0 = stock (default), 1 = force Tier 0 across all four readers to reduce RT/GI load. */
 #define DEFAULT_PRO_RT_HALF 0u
 
 /* Background daemon mode:
