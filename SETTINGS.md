@@ -13,6 +13,7 @@ Copy any preset below into `/data/gtavi-unlockfps/fps.txt` over FTP (any omitted
 fps=60
 res_pct=50
 refresh_hz=60
+site1_swapchain_cadence_120=0
 output_res=0
 pro_rt_half=0
 daemon=1
@@ -131,3 +132,14 @@ All options below default to **`0` (off)** and can be combined with any preset a
 * **`low_shadows=1`** *(PS5 & PS5 Pro)* — lowers shadow resolution for extra FPS.
 * **`low_volumetric=1`** *(PS5 & PS5 Pro)* — lowers fog / volumetric lighting resolution for extra FPS.
 * **`base_highres=1`** *(Base PS5)* — expands base PS5 video memory at startup so you can test `res_pct` above `67` without crashing (e.g. `output_res=1440` with `res_pct=75–100`).
+
+
+## Experimental SITE1 Swapchain Cadence Override
+
+Add this line to `/data/gtavi-unlockfps/fps.txt` only for an isolated test:
+
+```ini
+site1_swapchain_cadence_120=1
+```
+
+Set it back to `0` to leave SITE1 to the normal FPS writer on the next fresh GTAVI process launch. The override writes `B8 78 00 00 00 90` at `SITE1_RVA=0x3f73e51` after the payload's 64-byte context check. It does not force 120 Hz HDMI output, does not replace the six-site `refresh_hz=120` patch, and does not by itself establish a complete or synchronized 120 FPS path. Test only as an experimental single-site variable.
