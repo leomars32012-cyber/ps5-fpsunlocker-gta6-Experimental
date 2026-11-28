@@ -1020,9 +1020,8 @@ static const struct exact_patch_site WEATHER_FIX_SITES[] = {
       {0x6b,0xc0,0x43,0x66,0x0f,0x1f,0x44,0x00,0x00} }
 };
 
-/* Preflight the complete group before writing. All seven sites must be
- * original, or all seven must already contain the replacement. Unknown or
- * mixed state is refused; this prevents blind writes and partial re-patching. */
+/* Preflight every site in one option group before its first write. Accept
+ * only all-original or all-patched states; unknown/mixed groups are refused. */
 static int apply_exact_patch_group(uint32_t pid, uint64_t base,
                                    const struct exact_patch_site *sites, size_t n,
                                    const char *group_name, int *already_active) {
