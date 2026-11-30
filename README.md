@@ -35,7 +35,7 @@ The v1.21-exp1 payload includes the following configurable controls. **Included 
 | --- | --- | --- |
 | **FPS & resolution** | `fps`, `res_pct`, `refresh_hz`, `output_res` | FPS target, internal render scale, 60/120 Hz timing, and optional 1440p/1080p output. |
 | **PS5 Pro** | `pro_highres`, `pro_rt_half`, `pro_taa2u` | Optional render-heap expansion, lower RT/GI quality tier, or TAA2U instead of PSSR. |
-| **Performance / graphics** | `motion_blur`, `low_shadows`, `low_reflections`, `low_volumetric`, `lod_scale`, `low_bvh` | Optional reductions to motion blur, shadow quality, reflection resolution, volumetric quality, draw distance, and RT BVH quality. |
+| **Performance / graphics** | `motion_blur`, `low_shadows`, `low_reflections`, `low_water`, `low_ssao`, `low_volumetric`, `lod_scale`, `low_bvh` | Optional reductions to motion blur, shadow quality, reflection resolution, Water Wave FFT work, SSAO sample count, volumetric quality, draw distance, and RT BVH quality. |
 | **Base PS5 high resolution** | `base_highres` | Experimental heap expansion for higher internal resolution on base PS5. |
 | **Fork-specific / guarded** | `site1_swapchain_cadence_120`, `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, `no_lens_flare` | Experimental cadence override, story-aware weather restoration, intro skip, first-person camera toggle, and visual fixes. |
 | **Stability / runtime** | `close_fix`, `daemon` | Game-close error fix and one-shot or persistent background operation. |
