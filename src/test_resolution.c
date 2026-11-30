@@ -46,6 +46,19 @@ int main(void) {
             assert((g_res_w & 3u) == 0 && (g_res_h & 3u) == 0);
         }
     }
+    /* v1.20 polling policy: 1 ms polling is reserved for heap changes. */
+    {
+        g_heap_pages = 0;
+        g_base_highres = 0;
+        assert(need_fast_poll() == 0);
+        g_heap_pages = 1;
+        assert(need_fast_poll() == 1);
+        g_heap_pages = 0;
+        g_base_highres = 1;
+        assert(need_fast_poll() == 1);
+        g_base_highres = 0;
+    }
+
     puts("all resolution checks passed");
     return 0;
 }
