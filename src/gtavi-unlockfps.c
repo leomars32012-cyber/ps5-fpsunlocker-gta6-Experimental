@@ -12,8 +12,9 @@
  *   - scales TAA2U (PS5) and PSSR (PS5 Pro), aligning internal dimensions to
  *     multiples of four to avoid reflection-buffer edge artefacts,
  *   - supports guarded boot-time options: 120 Hz, output resolution, Pro RT/GI
- *     quality, Pro TAA2U, motion blur, shadows 1-3, reflections, volumetrics,
- *     draw distance, BVH quality, and dynamic Base / Pro heap expansion,
+ *     quality, Pro TAA2U, motion blur, shadows 1-3, reflections, Water FFT,
+ *     SSAO sample reduction, volumetrics, draw distance, BVH quality, and
+ *     dynamic Base / Pro heap expansion,
  *   - includes ZiZc3's story-aware Weather fix plus optional skip-intro,
  *     first-person camera toggle, and visual fixes for PPSA38500 AppVer
  *     01.002.001, all guarded by exact original-byte signatures,
@@ -149,7 +150,9 @@ static const uint32_t POOL_RVAS[10] = {
  *   low_reflections=1 : ReflectionQuality map 256 (8 mips) -> 128 (7 mips)
  *   low_volumetric=1  : VolumetricsRaymarch + VolumetricsLighting -> Tier 0 (low)
  *   lod_scale=50..100 : LodScale draw distance % (0 = stock, 50..100 = 0.50x..1.00x)
- *   low_bvh=1         : BvhQuality -> Tier 0 (lighter RT acceleration structure) */
+ *   low_bvh=1         : BvhQuality -> Tier 0 (lighter RT acceleration structure)
+ *   low_water=1       : disable Water Wave FFT compute for PPSA38500 01.002.001
+ *   low_ssao=1        : one-shot SSAO sample count 15 -> 7 for PPSA38500 01.002.001 */
 #define DEFAULT_PRO_TAA2U       0u
 #define DEFAULT_LOW_SHADOWS     0u
 #define DEFAULT_LOW_REFLECTIONS 0u
@@ -2545,6 +2548,8 @@ int main(void) {
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
+                logmsg("INFO", "performance candidates reloaded: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u",
+                       g_low_shadows, g_low_reflections, g_low_water, g_low_ssao);
                 logmsg("INFO", "startup/camera/visual settings reloaded: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
                        g_weather_fix, g_skip_intro, g_first_person, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
             }
