@@ -45,7 +45,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.21-exp1"
+#define TOOL_VERSION "1.22-exp1"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -158,6 +158,8 @@ static const uint32_t POOL_RVAS[10] = {
 #define MIN_LOD_SCALE           50u
 #define MAX_LOD_SCALE           100u
 #define DEFAULT_LOW_BVH         0u
+#define DEFAULT_LOW_WATER       0u
+#define DEFAULT_LOW_SSAO        0u
 
 /* RVAs relative to eboot.bin map base (vaddr 0x0 in ELF PHDR 0). */
 #define SITE1_RVA       0x3f73e51u /* mov eax, dword ptr [rbx + 0xe1c]  (6 bytes)  */
@@ -227,6 +229,17 @@ static const uint32_t POOL_RVAS[10] = {
 /* BvhQuality (0xcbc -> 0xa919914) load in ApplySettings: */
 #define LOW_BVH_RVA         0x3f7444fu /* mov eax, dword ptr [rbx + 0xcbc]  (6 bytes)  */
 #define LOW_BVH_LEN         6u
+
+/* Water Wave FFT compute: the five-byte SHRX result is stored as the water quality byte. */
+#define LOW_WATER_RVA       0x03f7424au
+#define LOW_WATER_LEN       5u
+
+/* SSAO quality result global and SetSSAOQuality entry signature (runtime BSS global). */
+#define SSAO_FUNCTION_RVA   0x064e8d50u
+#define SSAO_SAMPLE_COUNT_RVA 0x0bf13ac0u
+static const uint8_t SSAO_FUNCTION_SIGNATURE[8] = {0x85,0xff,0x89,0x3d,0xf0,0x44,0x43,0x04};
+static const uint8_t SSAO_SAMPLE_STOCK[4] = {0x0f,0x00,0x00,0x00};
+static const uint8_t SSAO_SAMPLE_LOW[4] = {0x07,0x00,0x00,0x00};
 
 /* MotionBlur (0xd30 -> 0xc62c3ec) loads: */
 #define MOTION_BLUR1_RVA    0x4067792u /* mov al, byte ptr [rax + 0x528]    (6 bytes)  */
@@ -554,6 +567,8 @@ static uint32_t g_lod_scale = DEFAULT_LOD_SCALE;
 static uint32_t g_low_bvh = DEFAULT_LOW_BVH;
 static uint32_t g_motion_blur = DEFAULT_MOTION_BLUR;
 static uint32_t g_low_volumetric = DEFAULT_LOW_VOLUMETRIC;
+static uint32_t g_low_water = DEFAULT_LOW_WATER;
+static uint32_t g_low_ssao = DEFAULT_LOW_SSAO;
 static uint32_t g_base_highres = DEFAULT_BASE_HIGHRES;
 static float g_scale;            /* final render scale (width and height aligned to multiples of four) */
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
@@ -655,6 +670,8 @@ static void load_settings(void) {
     int saw_low_volumetric = 0;
     int saw_lod_scale = 0;
     int saw_low_bvh = 0;
+    int saw_low_water = 0;
+    int saw_low_ssao = 0;
     int saw_base_highres = 0;
     FILE *f;
 
@@ -680,6 +697,8 @@ static void load_settings(void) {
     g_low_volumetric = DEFAULT_LOW_VOLUMETRIC;
     g_lod_scale = DEFAULT_LOD_SCALE;
     g_low_bvh = DEFAULT_LOW_BVH;
+    g_low_water = DEFAULT_LOW_WATER;
+    g_low_ssao = DEFAULT_LOW_SSAO;
     g_base_highres = DEFAULT_BASE_HIGHRES;
 
     f = fopen(CONF_PATH, "r");
@@ -711,6 +730,8 @@ static void load_settings(void) {
                        "# low_volumetric: 0 = stock (default), 1 = lower volumetric raymarch + lighting quality\n"
                        "# lod_scale: 0 = stock, 50..100 = draw distance percentage (experimental)\n"
                        "# low_bvh: 0 = stock (default), 1 = lower RT BVH quality (experimental)\n"
+                       "# low_water: 0 = stock (default), 1 = disable Water Wave FFT compute for PPSA38500 01.002.001\n"
+                       "# low_ssao: 0 = stock (default), 1 = lower SSAO sample count 15 -> 7 for PPSA38500 01.002.001\n"
                        "# base_highres: 0 = off, 1 = dynamic Base PS5 heap expansion selected by res_pct (experimental)\n"
                        "fps=%u\n"
                        "res_pct=%u\n"
@@ -734,6 +755,8 @@ static void load_settings(void) {
                        "low_volumetric=%u\n"
                        "lod_scale=%u\n"
                        "low_bvh=%u\n"
+                       "low_water=%u\n"
+                       "low_ssao=%u\n"
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
@@ -743,7 +766,7 @@ static void load_settings(void) {
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
                        DEFAULT_MOTION_BLUR, DEFAULT_LOW_SHADOWS, DEFAULT_LOW_REFLECTIONS,
                        DEFAULT_LOW_VOLUMETRIC, DEFAULT_LOD_SCALE, DEFAULT_LOW_BVH,
-                       DEFAULT_BASE_HIGHRES);
+                       DEFAULT_LOW_WATER, DEFAULT_LOW_SSAO, DEFAULT_BASE_HIGHRES);
             fclose(f);
             logmsg("INFO", "wrote default settings to %s", CONF_PATH);
         }
@@ -864,6 +887,14 @@ static void load_settings(void) {
             saw_low_bvh = 1;
             if (v == 0 || v == 1) g_low_bvh = (uint32_t)v;
             else logmsg("WARN", "ignoring low_bvh=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "low_water", 9)) {
+            saw_low_water = 1;
+            if (v == 0 || v == 1) g_low_water = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_water=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "low_ssao", 8)) {
+            saw_low_ssao = 1;
+            if (v == 0 || v == 1) g_low_ssao = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_ssao=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "base_highres", 12)) {
             saw_base_highres = 1;
             if (v == 0 || v == 1) {
@@ -889,7 +920,8 @@ static void load_settings(void) {
         !saw_no_lens_flare || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_motion_blur || !saw_low_reflections ||
-        !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh || !saw_base_highres) {
+        !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh ||
+        !saw_low_water || !saw_low_ssao || !saw_base_highres) {
         f = fopen(CONF_PATH, "a");
         if (f) {
             if (!saw_pro_highres) {
@@ -1003,6 +1035,16 @@ static void load_settings(void) {
                 fprintf(f, "# low_bvh: 1=lower RT BVH quality\n"
                            "low_bvh=%u\n", DEFAULT_LOW_BVH);
                 logmsg("INFO", "appended default low_bvh=%u to %s", DEFAULT_LOW_BVH, CONF_PATH);
+            }
+            if (!saw_low_water) {
+                fprintf(f, "# low_water: 0 = stock (default), 1 = disable Water Wave FFT compute (PPSA38500 01.002.001)\\n"
+                           "low_water=%u\\n", DEFAULT_LOW_WATER);
+                logmsg("INFO", "appended default low_water=%u to %s", DEFAULT_LOW_WATER, CONF_PATH);
+            }
+            if (!saw_low_ssao) {
+                fprintf(f, "# low_ssao: 0 = stock (default), 1 = lower SSAO samples from 15 to 7 (PPSA38500 01.002.001)\\n"
+                           "low_ssao=%u\\n", DEFAULT_LOW_SSAO);
+                logmsg("INFO", "appended default low_ssao=%u to %s", DEFAULT_LOW_SSAO, CONF_PATH);
             }
             if (!saw_base_highres) {
                 fprintf(f, "# base_highres: 0 = off (default), 1 = base PS5 heap expansion for higher res_pct (experimental)\n"
@@ -1360,6 +1402,13 @@ static const struct exact_patch_site NO_LENS_FLARE_SITES[] = {
       {0x2c,0x5e,0x92,0x4b}, {0x94,0xad,0xe9,0x17} }
 };
 
+/* Candidate 3: replace SHRX with xor ecx,ecx so the following store writes
+ * zero to the water FFT quality global at RVA 0x0bf2b010. */
+static const struct exact_patch_site LOW_WATER_SITES[] = {
+    { "low_water_fft", LOW_WATER_RVA, LOW_WATER_LEN,
+      {0xc4,0xe2,0x73,0xf7,0xca}, {0x31,0xc9,0x90,0x90,0x90} }
+};
+
 static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
     return apply_exact_patch_group(pid, base, WEATHER_FIX_SITES,
         sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]),
@@ -1376,6 +1425,44 @@ static int apply_skip_intro(uint32_t pid, uint64_t base, int *already_active) {
     return apply_exact_patch_group(pid, base, SKIP_INTRO_SITES,
         sizeof(SKIP_INTRO_SITES) / sizeof(SKIP_INTRO_SITES[0]),
         "skip_intro", already_active);
+}
+
+/* Candidate 6: one-shot SSAO sample-count override. Do not patch the two-byte
+ * TEST instruction with a six-byte MOV: that would split the following MOV.
+ * Instead, validate the function prologue and the runtime BSS value, then set
+ * the initialized sample-count global from 15 to 7 exactly once. */
+static int apply_low_ssao(uint32_t pid, uint64_t base, int *already_active) {
+    uint8_t code[sizeof(SSAO_FUNCTION_SIGNATURE)];
+    uint8_t current[sizeof(SSAO_SAMPLE_STOCK)];
+    *already_active = 0;
+    if (proc_read(pid, base + SSAO_FUNCTION_RVA, code, sizeof(code)) ||
+        memcmp(code, SSAO_FUNCTION_SIGNATURE, sizeof(code))) {
+        logmsg("WARN", "low_ssao: SetSSAOQuality signature mismatch; skipped");
+        return -1;
+    }
+    if (proc_read(pid, base + SSAO_SAMPLE_COUNT_RVA, current, sizeof(current))) {
+        logmsg("WARN", "low_ssao: sample-count global read failed");
+        return -1;
+    }
+    if (!memcmp(current, SSAO_SAMPLE_LOW, sizeof(current))) {
+        *already_active = 1;
+        logmsg("OK", "low_ssao: sample count already 7");
+        return 0;
+    }
+    if (memcmp(current, SSAO_SAMPLE_STOCK, sizeof(current))) {
+        logmsg("WARN", "low_ssao: expected sample count 15, found %02x %02x %02x %02x; skipped",
+               current[0], current[1], current[2], current[3]);
+        return -1;
+    }
+    if (proc_write(pid, base + SSAO_SAMPLE_COUNT_RVA, SSAO_SAMPLE_LOW, sizeof(SSAO_SAMPLE_LOW)) ||
+        proc_read(pid, base + SSAO_SAMPLE_COUNT_RVA, current, sizeof(current)) ||
+        memcmp(current, SSAO_SAMPLE_LOW, sizeof(current))) {
+        (void)proc_write(pid, base + SSAO_SAMPLE_COUNT_RVA, SSAO_SAMPLE_STOCK, sizeof(SSAO_SAMPLE_STOCK));
+        logmsg("WARN", "low_ssao: sample-count write/readback failed; rollback attempted");
+        return -1;
+    }
+    logmsg("OK", "low_ssao: SSAO samples 15 -> 7 (one-shot global update)");
+    return 0;
 }
 
 static void update_live_globals(uint32_t pid, uint64_t base) {
@@ -1563,12 +1650,20 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", LowShad%u", g_low_shadows);
     if (g_low_reflections)
         len += (size_t)snprintf(buf + len, sz - len, ", LowRefl");
+    if (g_low_water)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowWater");
+    if (g_low_ssao)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowSSAO");
     if (g_lod_scale)
         len += (size_t)snprintf(buf + len, sz - len, ", LOD %u%%", g_lod_scale);
     if (g_low_bvh)
         len += (size_t)snprintf(buf + len, sz - len, ", LowBVH");
     if (g_low_volumetric)
         len += (size_t)snprintf(buf + len, sz - len, ", LowVol");
+    if (g_low_water)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowWater");
+    if (g_low_ssao)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowSSAO");
     if (g_base_highres)
         len += (size_t)snprintf(buf + len, sz - len, ", BaseHR");
 }
@@ -2127,6 +2222,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int intro_alr = 0, first_person_alr = 0;
     int depth_of_field_alr = 0, lens_flare_alr = 0;
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
+    int low_water_alr = 0, low_ssao_alr = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[256];
     int match;
@@ -2198,6 +2294,18 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 
     if (g_low_reflections)
         apply_optional_site(pid, base, &b->low_reflections, &low_refl_alr);
+    if (g_low_water || g_low_ssao) {
+        if (strcmp(titleid, "PPSA38500")) {
+            logmsg("INFO", "low_water/low_ssao skipped: signatures target PPSA38500 01.002.001 only");
+        } else {
+            if (g_low_water && apply_exact_patch_group(pid, base, LOW_WATER_SITES,
+                    sizeof(LOW_WATER_SITES) / sizeof(LOW_WATER_SITES[0]),
+                    "low_water", &low_water_alr))
+                logmsg("WARN", "low_water not applied; exact AppVer 01.002.001 bytes are required");
+            if (g_low_ssao && apply_low_ssao(pid, base, &low_ssao_alr))
+                logmsg("WARN", "low_ssao not applied; expected initialized SSAO sample count 15");
+        }
+    }
     if (g_low_volumetric)
         apply_site_group(pid, base, b->low_vol, 2, "low_volumetric", &low_vol_alr);
     if (g_lod_scale > 0)
@@ -2299,6 +2407,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (g_low_shadows < 2 || low_shad2_alr) &&
         (g_low_shadows < 3 || rt_shad_alr) &&
         (!g_low_reflections || low_refl_alr) &&
+        (!g_low_water || low_water_alr) && (!g_low_ssao || low_ssao_alr) &&
         (!g_low_volumetric || low_vol_alr) &&
         (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
         (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
@@ -2320,7 +2429,8 @@ static int need_fast_poll(void) {
 static int need_early_freeze(void) {
     return need_fast_poll() || g_output_res != 0 ||
            g_pro_rt_half != 0 || g_pro_taa2u != 0 || g_low_shadows != 0 ||
-           g_low_reflections != 0 || g_low_volumetric != 0 || g_lod_scale != 0 ||
+           g_low_reflections != 0 || g_low_water != 0 || g_low_ssao != 0 ||
+           g_low_volumetric != 0 || g_lod_scale != 0 ||
            g_low_bvh != 0 || g_motion_blur == 0;
 }
 
@@ -2351,6 +2461,8 @@ int main(void) {
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
+    logmsg("INFO", "performance candidates: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u",
+           g_low_shadows, g_low_reflections, g_low_water, g_low_ssao);
     logmsg("INFO", "startup/camera/visual settings: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
            g_weather_fix, g_skip_intro, g_first_person, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
 #ifndef HOST_TEST
