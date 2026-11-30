@@ -165,6 +165,8 @@ All options below default to **stock behavior** and can be combined with the pre
 | `base_highres` | `0` / `1` | `0` | *(Base PS5)* Dynamically expands the transient render heap and heap #2 based on `res_pct`: the smaller expansion is used at or below 75%; the larger expansion is used above 75%. The added memory is taken from the shared main pool. |
 | `pro_highres` | `0` / `1` | `0` | *(PS5 Pro)* Expands the render heap for higher internal resolutions; requires early payload loading and 4K output. |
 
+**Candidate mapping:** The fwTimer delta-time floor is already part of the core FPS-unlock path; no duplicate setting was added. The soft-shadow filter uses `low_shadows=2`, environment reflection maps use `low_reflections=1`, and point/spot RT shadow reductions use `low_shadows=3`. The new candidates are `low_water=1` and `low_ssao=1`.
+
 **Memory caution:** These are experimental low-level changes. The heap options reduce the shared main pool to make room for render resources. Do not assume a higher resolution is stable solely because the payload reports that a heap patch was applied; validate game startup and sustained gameplay on the target console. No test in this guide requires running diagnostic commands on the console.
 
 ---
