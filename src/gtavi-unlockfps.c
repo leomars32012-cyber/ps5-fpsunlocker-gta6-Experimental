@@ -2245,6 +2245,7 @@ int main(void) {
     unsigned skipped_n = 0, proc_n = 0, i;
     uint32_t patched_pid = 0;
     unsigned poll = 0, fails = 0;
+    unsigned long last_wait_log = 0;
     int first_session = 1;
     char flags[128];
 
@@ -2371,8 +2372,11 @@ int main(void) {
             continue;
         }
 
-        if (!g_daemon && !need_fast_poll() && poll && poll % 300u == 0)
-            logmsg("INFO", "still waiting for GTAVI (%u s)", poll / 10u);
+        if (!g_daemon && !need_fast_poll() &&
+            elapsed_ms() - last_wait_log >= 30000ul) {
+            last_wait_log = elapsed_ms();
+            logmsg("INFO", "still waiting for GTAVI (%lu s)", last_wait_log / 1000ul);
+        }
         usleep(need_fast_poll() ? FAST_POLL_USEC :
                (need_early_freeze() ? EARLY_POLL_USEC : POLL_USEC));
     }
