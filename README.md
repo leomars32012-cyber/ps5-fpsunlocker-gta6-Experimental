@@ -20,14 +20,14 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Usage
 
-1. Load `GTAVI UnlockFPS_v1.18.elf` through your Payload Manager (PLDMGR / `elfldr`).
+1. Load `GTAVI UnlockFPS_v1.20-exp1.elf` through your Payload Manager (PLDMGR / `elfldr`).
 2. A PS5 notification will appear confirming the payload is ready and waiting for GTAVI (`PPSA01547` / `PPSA29660` / `PPSA38500`) to launch *(up to 10 minutes in one-shot mode, or indefinitely when `daemon=1`)*.
 3. Start GTAVI *(load the payload **before** starting the game so `TAA2U` / `PSSR` scaling and optional buffer/RT settings apply before render targets are allocated)*.
 4. Once detected, the payload verifies the target code in memory, applies the patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
 
 ## Configuration
 
-The v1.18 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
+The v1.20-exp1 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
 
 ### Option groups at a glance
 
@@ -44,7 +44,7 @@ The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`
 
 **Version guards matter:** `weather_fix`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. The payload checks expected memory bytes and verifies writes; a mismatch causes the relevant patch to be skipped. A setting in the config is not a promise that a patch will apply to a different title or game build.
 
-See **[SETUP.md](SETUP.md)** for the complete v1.18 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
+See **[SETUP.md](SETUP.md)** for the complete v1.20-exp1 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
 
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 
@@ -145,7 +145,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 chmod +x build.sh
 ./build.sh
 ```
-The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.18.elf`.
+The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.20-exp1.elf`.
 
 ### Local `ps5-payload-sdk`
 ```sh
@@ -164,3 +164,8 @@ Every code push builds the payload via [`.github/workflows/build.yml`](.github/w
 * **Criminai** — additional `fwTimer` / region offsets referenced from the XML patch.
 * **[ZiZc3](https://github.com/ZiZc3/VI-Patch)** — seven-site Weather fix and the No Vignette, No depth of field, and No lens flare patch groups for GTA VI `PPSA38500` AppVer `01.002.001`.
 * **[Eizovoid](https://github.com/Eizovoid/gta-vi-ps5-patches)** — root-cause lead for the `CE-108255-1` close-game error (reimplemented here as a full `SPACECHECK00.dat` probe bypass).
+
+
+## Upstream v1.20 audit note
+
+This branch selectively carries the upstream v1.20 live MotionBlur global update and lower-overhead process polling while retaining Experimental-only guarded weather, visual-effect, and SITE1 cadence patches. The upstream automatic HDMI 120 Hz `refresh_hz=auto` GOT hook is **not enabled** in this branch: its fixed code-cave, RELRO, GOT, and status-memory assumptions have not been validated against the expanded page-array reservation used here. The existing manual `refresh_hz=60|120` behavior remains unchanged and still requires an externally negotiated 120 Hz output when set to 120.
