@@ -85,7 +85,7 @@ int main(void) {
                (const uint8_t[]){0xc4,0xe2,0x73,0xf7,0xca}, 5) ||
         memcmp(LOW_WATER_SITES[0].patch,
                (const uint8_t[]){0x31,0xc9,0x90,0x90,0x90}, 5)) {
-        fprintf(stderr, "Water FFT patch catalog validation failed\\n");
+        fprintf(stderr, "Water FFT patch catalog validation failed\n");
         return 1;
     }
 
@@ -98,7 +98,7 @@ int main(void) {
                (const uint8_t[]){0x85,0xff,0x89,0x3d,0xf0,0x44,0x43,0x04}, 8) ||
         memcmp(SSAO_SAMPLE_STOCK, (const uint8_t[]){15,0,0,0}, 4) ||
         memcmp(SSAO_SAMPLE_LOW, (const uint8_t[]){7,0,0,0}, 4)) {
-        fprintf(stderr, "SSAO guarded-global metadata validation failed\\n");
+        fprintf(stderr, "SSAO guarded-global metadata validation failed\n");
         return 1;
     }
 
