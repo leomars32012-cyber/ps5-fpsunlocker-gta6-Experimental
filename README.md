@@ -40,7 +40,7 @@ The v1.21-exp1 payload includes the following configurable controls. **Included 
 | **Fork-specific / guarded** | `site1_swapchain_cadence_120`, `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, `no_lens_flare` | Experimental cadence override, story-aware weather restoration, intro skip, first-person camera toggle, and visual fixes. |
 | **Stability / runtime** | `close_fix`, `daemon` | Game-close error fix and one-shot or persistent background operation. |
 
-The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`, `close_fix=1`, `motion_blur=1`, and `0` for the other optional tweaks. Therefore, weather restoration and the close-game fix are enabled by default; the visual fixes, performance reductions, heap expansions, Pro alternatives, and SITE1 override are opt-in.
+The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`, `close_fix=1`, `motion_blur=1`, and `0` for the other optional tweaks. Therefore, weather restoration and the close-game fix are enabled by default; startup/camera patches, visual fixes, performance reductions, heap expansions, Pro alternatives, and the SITE1 override are opt-in.
 
 **Version guards matter:** `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. Each group preflights its exact original bytes, verifies writes, and rolls back touched sites if a later write/readback fails. A mismatch causes the relevant group to be skipped; a setting is not a promise that a patch applies to another title or game build.
 
