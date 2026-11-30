@@ -44,7 +44,7 @@ The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`
 
 **Version guards matter:** `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. Each group preflights its exact original bytes, verifies writes, and rolls back touched sites if a later write/readback fails. A mismatch causes the relevant group to be skipped; a setting is not a promise that a patch applies to another title or game build.
 
-See **[SETUP.md](SETUP.md)** for the complete v1.21-exp1 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
+See **[SETUP.md](SETUP.md)** for the complete v1.22-exp1 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
 
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 
