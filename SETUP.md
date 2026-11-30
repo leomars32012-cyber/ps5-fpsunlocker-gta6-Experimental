@@ -1,5 +1,7 @@
 # Configuration Guide (`fps.txt`)
 
+> **v1.20-exp1 note:** automatic HDMI 120 Hz negotiation from upstream v1.20 is intentionally not active in this experimental branch. Keep using the documented manual `refresh_hz=60|120` setting and the external 120 Hz workflow where applicable.
+
 On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` with inline comments for every option. You can edit it anytime over FTP without rebuilding (out-of-range values are logged and fall back to their defaults).
 
 > **Not sure what to pick?** See **[SETTINGS.md](SETTINGS.md)** for ready-to-use presets for **PS5 Fat/Slim** & **PS5 Pro** and how to combine `output_res` with `res_pct`.
