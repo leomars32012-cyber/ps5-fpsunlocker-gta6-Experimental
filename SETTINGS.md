@@ -180,7 +180,7 @@ Set it back to `0` to leave SITE1 to the normal FPS writer on the next fresh GTA
 
 ## Weather Fix *(GTA VI PPSA38500, AppVer 01.002.001)*
 
-The payload now includes ZiZc3's story-aware Weather fix v3.3 for the specific **PPSA38500 AppVer 01.002.001** build. It selects Rockstar's own season lists using the in-game month (Dec–Feb winter, Mar–May spring, Jun–Aug summer, Sep–Nov autumn). It is enabled by default:
+The payload now includes ZiZc3's story-aware Weather fix v3.3 for the specific **PPSA38500 AppVer 01.002.001** build. It restores the chapter-aware seasonal behavior using Rockstar's own season cycles, rather than leaving the game stuck on its winter/sunny weather behavior. It is enabled by default:
 
 ```ini
 weather_fix=1
