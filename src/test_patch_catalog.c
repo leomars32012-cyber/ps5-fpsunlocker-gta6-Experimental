@@ -77,6 +77,31 @@ int main(void) {
         return 1;
     }
 
-    puts("Patch catalog OK: Weather v3.3, first-person, and skip-intro signatures.");
+    if (sizeof(LOW_WATER_SITES) / sizeof(LOW_WATER_SITES[0]) != 1 ||
+        !validate_group(LOW_WATER_SITES, 1) ||
+        LOW_WATER_SITES[0].rva != 0x03f7424au ||
+        LOW_WATER_SITES[0].len != 5u ||
+        memcmp(LOW_WATER_SITES[0].original,
+               (const uint8_t[]){0xc4,0xe2,0x73,0xf7,0xca}, 5) ||
+        memcmp(LOW_WATER_SITES[0].patch,
+               (const uint8_t[]){0x31,0xc9,0x90,0x90,0x90}, 5)) {
+        fprintf(stderr, "Water FFT patch catalog validation failed\\n");
+        return 1;
+    }
+
+    /* The SSAO function starts with TEST (2 bytes), immediately followed by
+     * a complete 6-byte MOV. Keep the implementation as a guarded global
+     * update; a six-byte replacement at the function entry would split MOV. */
+    if (SSAO_FUNCTION_RVA != 0x064e8d50u ||
+        SSAO_SAMPLE_COUNT_RVA != 0x0bf13ac0u ||
+        memcmp(SSAO_FUNCTION_SIGNATURE,
+               (const uint8_t[]){0x85,0xff,0x89,0x3d,0xf0,0x44,0x43,0x04}, 8) ||
+        memcmp(SSAO_SAMPLE_STOCK, (const uint8_t[]){15,0,0,0}, 4) ||
+        memcmp(SSAO_SAMPLE_LOW, (const uint8_t[]){7,0,0,0}, 4)) {
+        fprintf(stderr, "SSAO guarded-global metadata validation failed\\n");
+        return 1;
+    }
+
+    puts("Patch catalog OK: Weather v3.3, first-person, skip-intro, Water FFT, and guarded SSAO.");
     return 0;
 }
