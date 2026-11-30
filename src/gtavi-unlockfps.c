@@ -14,9 +14,9 @@
  *   - supports guarded boot-time options: 120 Hz, output resolution, Pro RT/GI
  *     quality, Pro TAA2U, motion blur, shadows 1-3, reflections, volumetrics,
  *     draw distance, BVH quality, and dynamic Base / Pro heap expansion,
- *   - retains the Experimental fork's guarded weather restoration and optional
- *     no-vignette, no-depth-of-field, no-lens-flare patches for PPSA38500
- *     AppVer 01.002.001, plus the independent SITE1 cadence override,
+ *   - includes ZiZc3's story-aware Weather fix plus optional skip-intro,
+ *     first-person camera toggle, and visual fixes for PPSA38500 AppVer
+ *     01.002.001, all guarded by exact original-byte signatures,
  *   - uses DMAP page-table writes on FW >= 8.40 (or mdbg_copyin on older FW),
  *     verifies patch readback, logs activity, and supports daemon mode.
  */
@@ -45,7 +45,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.20-exp1"
+#define TOOL_VERSION "1.21-exp1"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -74,9 +74,10 @@ static const char *const WANT_TITLE_IDS[] = {
  * Does not force HDMI 120 Hz and does not replace refresh_hz's six-site path. */
 #define DEFAULT_SITE1_SWAPCHAIN_CADENCE_120 0u
 
-/* ZiZc3 Weather fix for PPSA38500 AppVer 01.002.001. Exact original bytes
- * are checked at all seven sites before any write. */
+/* ZiZc3 story-aware Weather fix v3.3 for PPSA38500 AppVer 01.002.001. */
 #define DEFAULT_WEATHER_FIX 1u
+#define DEFAULT_SKIP_INTRO 0u
+#define DEFAULT_FIRST_PERSON 0u
 
 /* Optional ZiZc3 visual patches; exact originals are from VI-Patch 01.002.001.
  * These are opt-in and are restricted to PPSA38500 by title ID + byte signatures. */
@@ -536,6 +537,8 @@ static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
 static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
 static uint32_t g_weather_fix = DEFAULT_WEATHER_FIX;
+static uint32_t g_skip_intro = DEFAULT_SKIP_INTRO;
+static uint32_t g_first_person = DEFAULT_FIRST_PERSON;
 static uint32_t g_no_vignette = DEFAULT_NO_VIGNETTE;
 static uint32_t g_no_depth_of_field = DEFAULT_NO_DEPTH_OF_FIELD;
 static uint32_t g_no_lens_flare = DEFAULT_NO_LENS_FLARE;
@@ -635,6 +638,8 @@ static void load_settings(void) {
     int saw_refresh_hz = 0;
     int saw_site1_swapchain_cadence_120 = 0;
     int saw_weather_fix = 0;
+    int saw_skip_intro = 0;
+    int saw_first_person = 0;
     int saw_no_vignette = 0;
     int saw_no_depth_of_field = 0;
     int saw_no_lens_flare = 0;
@@ -659,6 +664,8 @@ static void load_settings(void) {
     g_refresh_hz = DEFAULT_REFRESH_HZ;
     g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
     g_weather_fix = DEFAULT_WEATHER_FIX;
+    g_skip_intro = DEFAULT_SKIP_INTRO;
+    g_first_person = DEFAULT_FIRST_PERSON;
     g_no_vignette = DEFAULT_NO_VIGNETTE;
     g_no_depth_of_field = DEFAULT_NO_DEPTH_OF_FIELD;
     g_no_lens_flare = DEFAULT_NO_LENS_FLARE;
@@ -686,7 +693,9 @@ static void load_settings(void) {
                        "#   0 = stock, 50 = 1080p (default), 55/60 = middle ground, 25..49 = experimental\n"
                        "# refresh_hz: 60 = stock (default), 120 = use when forcing 120 Hz via PS Patch System\n"
                        "# site1_swapchain_cadence_120: 0 = normal FPS writer; 1 = experimental SITE1 immediate 120 (does not force HDMI 120 Hz)\n"
-                       "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\n"
+                       "# weather_fix: 1 = ZiZc3 story-aware seasonal weather fix v3.3 (PPSA38500 01.002.001); 0 = off\n"
+                       "# skip_intro: 1 = skip Rockstar intro logos (PPSA38500 01.002.001)\n"
+                       "# first_person: 1 = enable on-foot R3 + D-pad Right camera toggle (PPSA38500 01.002.001)\n"
                        "# no_vignette: 0 = stock (default), 1 = remove driving/aiming vignette (PPSA38500 01.002.001)\n"
                        "# no_depth_of_field: 0 = stock (default), 1 = disable depth of field (PPSA38500 01.002.001)\n"
                        "# no_lens_flare: 0 = stock (default), 1 = disable lens flare (PPSA38500 01.002.001)\n"
@@ -708,6 +717,8 @@ static void load_settings(void) {
                        "refresh_hz=%u\n"
                        "site1_swapchain_cadence_120=%u\n"
                        "weather_fix=%u\n"
+                       "skip_intro=%u\n"
+                       "first_person=%u\n"
                        "no_vignette=%u\n"
                        "no_depth_of_field=%u\n"
                        "no_lens_flare=%u\n"
@@ -726,6 +737,7 @@ static void load_settings(void) {
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
+                       DEFAULT_SKIP_INTRO, DEFAULT_FIRST_PERSON,
                        DEFAULT_NO_VIGNETTE, DEFAULT_NO_DEPTH_OF_FIELD, DEFAULT_NO_LENS_FLARE,
                        DEFAULT_OUTPUT_RES, DEFAULT_PRO_RT_HALF, DEFAULT_DAEMON,
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
@@ -772,6 +784,14 @@ static void load_settings(void) {
             saw_weather_fix = 1;
             if (v == 0 || v == 1) g_weather_fix = (uint32_t)v;
             else logmsg("WARN", "ignoring weather_fix=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "skip_intro", 10)) {
+            saw_skip_intro = 1;
+            if (v == 0 || v == 1) g_skip_intro = (uint32_t)v;
+            else logmsg("WARN", "ignoring skip_intro=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "first_person", 12)) {
+            saw_first_person = 1;
+            if (v == 0 || v == 1) g_first_person = (uint32_t)v;
+            else logmsg("WARN", "ignoring first_person=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "no_vignette", 11)) {
             saw_no_vignette = 1;
             if (v == 0 || v == 1) g_no_vignette = (uint32_t)v;
@@ -864,7 +884,8 @@ static void load_settings(void) {
     fclose(f);
 
     if (!saw_res_pct || !saw_refresh_hz || !saw_site1_swapchain_cadence_120 ||
-        !saw_weather_fix || !saw_no_vignette || !saw_no_depth_of_field ||
+        !saw_weather_fix || !saw_skip_intro || !saw_first_person ||
+        !saw_no_vignette || !saw_no_depth_of_field ||
         !saw_no_lens_flare || !saw_output_res || !saw_pro_rt_half || !saw_daemon ||
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_motion_blur || !saw_low_reflections ||
@@ -897,6 +918,16 @@ static void load_settings(void) {
                 fprintf(f, "# weather_fix: 1 = restore weather variation on game version 01.002.001; 0 = off\n"
                            "weather_fix=%u\n", DEFAULT_WEATHER_FIX);
                 logmsg("INFO", "appended default weather_fix=%u to %s", DEFAULT_WEATHER_FIX, CONF_PATH);
+            }
+            if (!saw_skip_intro) {
+                fprintf(f, "# skip_intro: 0 = off (default), 1 = skip Rockstar intro logos (PPSA38500 01.002.001)\n"
+                           "skip_intro=%u\n", DEFAULT_SKIP_INTRO);
+                logmsg("INFO", "appended default skip_intro=%u to %s", DEFAULT_SKIP_INTRO, CONF_PATH);
+            }
+            if (!saw_first_person) {
+                fprintf(f, "# first_person: 0 = off (default), 1 = enable on-foot R3 + D-pad Right camera toggle (PPSA38500 01.002.001)\n"
+                           "first_person=%u\n", DEFAULT_FIRST_PERSON);
+                logmsg("INFO", "appended default first_person=%u to %s", DEFAULT_FIRST_PERSON, CONF_PATH);
             }
             if (!saw_no_vignette) {
                 fprintf(f, "# no_vignette: 0 = stock (default), 1 = remove driving/aiming vignette (PPSA38500 01.002.001)\n"
@@ -1189,27 +1220,16 @@ static int apply_site(uint32_t pid, uint64_t base, const struct patch_site *s,
 struct exact_patch_site {
     const char *name;
     uint32_t rva;
-    uint8_t len;
-    uint8_t original[24];
-    uint8_t patch[24];
+    uint16_t len;
+    uint8_t original[512];
+    uint8_t patch[512];
 };
 
 static const struct exact_patch_site WEATHER_FIX_SITES[] = {
-    { "weather_749f", 0x14e749fu, 4u,
-      {0x41,0x8b,0x0c,0x90}, {0x89,0xd1,0x66,0x90} },
-    { "weather_744d", 0x14e744du, 3u,
-      {0x8d,0x42,0xff}, {0x8d,0x42,0x72} },
-    { "weather_7445", 0x14e7445u, 4u,
-      {0x41,0x8b,0x04,0x90}, {0x89,0xd0,0x66,0x90} },
-    { "weather_7439", 0x14e7439u, 5u,
-      {0x4c,0x8b,0x44,0xfe,0x08}, {0x0f,0x1f,0x44,0x00,0x00} },
-    { "weather_7435", 0x14e7435u, 4u,
-      {0x41,0x89,0x57,0x08}, {0x0f,0x1f,0x40,0x00} },
-    { "weather_742c", 0x14e742cu, 6u,
-      {0x44,0x0f,0xb7,0x4c,0xfe,0x10}, {0x41,0xb9,0xb5,0x00,0x00,0x00} },
-    { "weather_7421", 0x14e7421u, 9u,
-      {0x48,0x8b,0x74,0xd6,0x08,0x48,0x8d,0x3c,0xbf},
-      {0x6b,0xc0,0x43,0x66,0x0f,0x1f,0x44,0x00,0x00} }
+    { "weather_v33_code", 0x8f6a400u, 506u,
+      {0}, "\x80\x3d\x49\xc9\x82\x04\x00\x75\x2e\x83\x3d\x58\xc9\x82\x04\xff\x75\x25\x83\x3d\x33\xc9\x82\x04\x00\x7d\x1c\x8b\x0d\x97\xa2\x3e\x03\x85\xc9\x74\x12\x4c\x8b\x05\x94\xa2\x3e\x03\x4d\x85\xc0\x74\x06\x44\x8d\x51\xff\xeb\x0c\x83\x3d\xc2\x7f\x06\x02\x00\xe9\xe9\x1a\x5b\xf8\xbf\x29\x5b\x17\x98\xbe\x09\xf4\x51\x6c\xba\x0c\x4e\xf3\xb0\xe8\x7f\x01\x00\x00\x75\x64\xbf\x5c\x3a\xb0\x47\xbe\x55\xd9\xf6\x91\xba\xea\xee\x02\xe4\xe8\x69\x01\x00\x00\x75\x4e\xbf\x7e\x16\xc1\x35\xbe\xc9\xdb\x4f\x6a\xba\x8a\x6d\x9d\x6f\xe8\x53\x01\x00\x00\x75\x38\xbf\xeb\xf2\xf7\x63\xbe\xc9\xdb\x4f\x6a\xba\xc6\xfb\x1c\x01\xe8\x3d\x01\x00\x00\x75\x22\xbf\xbb\x2d\x61\x01\xbe\x2a\x28\xac\x3e\xba\xe3\x17\x4c\xd7\xe8\x27\x01\x00\x00\x75\x0c\xc6\x05\x48\xda\x85\x05\x00\xe9\x7a\xff\xff\xff\x3a\x15\x3d\xda\x85\x05\x75\x0e\x66\x83\x3d\x35\xda\x85\x05\x00\x0f\x84\x64\xff\xff\xff\x53\x41\x54\x41\x55\x89\xf3\x41\x89\xd4\x4c\x8d\x2d\x1c\xda\x85\x05\xe8\xab\x00\x00\x00\x72\x46\x45\x3a\x65\x00\x75\x4a\x66\x41\xff\x4d\x02\x44\x39\xe2\x74\x36\x41\x3b\x55\x04\x75\x30\x89\xd0\x3d\xe3\x17\x4c\xd7\x74\x1c\x3d\xc6\xfb\x1c\x01\x74\x15\x3d\x8a\x6d\x9d\x6f\x74\x0e\x3d\xea\xee\x02\xe4\x74\x07\x3d\x0c\x4e\xf3\xb0\x75\x0b\x66\x41\xc1\x6d\x02\x02\xe8\x40\x00\x00\x00\x41\x5d\x41\x5c\x5b\xe9\xfc\xfe\xff\xff\x41\x89\x55\x04\x44\x39\xe2\x74\x11\xe8\x28\x00\x00\x00\xe8\x46\x00\x00\x00\x72\x10\x44\x39\xe2\x75\x0b\x41\x0f\xb6\xc4\x0d\x00\x00\x58\x02\xeb\x0b\x41\x80\x45\x01\x20\x73\xca\x41\x0f\xb6\xc4\x41\x89\x45\x00\xeb\xc0\x48\x8d\x3d\x98\xc9\x74\x05\xe8\xd3\x6a\x09\xf7\x89\xdf\x44\x89\xe6\xe8\x49\x07\x45\xfc\x48\x8d\x3d\x82\xc9\x74\x05\xe8\x6d\x6a\x09\xf7\xc3\x8b\x05\x2e\xcb\x82\x04\x0f\xb7\x0d\x1f\xcb\x82\x04\x39\xc8\x73\x2f\x48\x8b\x0d\x0c\xcb\x82\x04\x48\x85\xc9\x74\x23\x48\x8d\x04\x40\x48\x8d\x0c\xc1\x8b\x05\x0d\xcb\x82\x04\x0f\xb7\x51\x10\x39\xd0\x73\x0d\x48\x8b\x49\x08\x48\x8d\x04\x80\x8b\x14\xc1\xf8\xc3\xf9\xc3\x41\x89\xfb\x45\x21\xd3\x43\x8d\x04\x5b\x41\x8b\x04\x80\x85\xc0\x74\x0c\x39\xf8\x74\x0b\x41\xff\xc3\x45\x21\xd3\xeb\xe8\x31\xc0\xc3\x85\xc0\xc3" },
+    { "weather_v33_hook", 0x151bf25u, 7u,
+      {0x83,0x3d,0xd4,0x64,0xab,0x09,0x00}, "\xe9\xd6\xe4\xa4\x07\xcc\xcc" },
 };
 
 /* Preflight every site in one option group before its first write. Accept
@@ -1217,7 +1237,7 @@ static const struct exact_patch_site WEATHER_FIX_SITES[] = {
 static int apply_exact_patch_group(uint32_t pid, uint64_t base,
                                    const struct exact_patch_site *sites, size_t n,
                                    const char *group_name, int *already_active) {
-    uint8_t cur[24];
+    uint8_t cur[512];
     size_t i;
     int all_original = 1;
     int all_patched = 1;
@@ -1271,6 +1291,22 @@ static int apply_exact_patch_group(uint32_t pid, uint64_t base,
     return 0;
 }
 
+/* ZiZc3 first-person camera toggle: R3 + D-pad Right while on foot. */
+static const struct exact_patch_site FIRST_PERSON_SITES[] = {
+    { "first_person_code", 0x8f692e0u, 156u,
+      {0}, "\x8b\x83\x98\x00\x00\x00\x80\xbb\xd4\x00\x00\x00\x01\x0f\x84\x5b\x5a\xc5\xfb\x48\x83\x7d\x80\x00\x0f\x84\x5a\x4d\xc5\xfb\x80\xbb\xd0\x00\x00\x00\x00\x0f\x85\x4d\x4d\xc5\xfb\x66\x83\xbb\xd6\x00\x00\x00\x00\x0f\x85\x3f\x4d\xc5\xfb\x8b\x0d\x41\xa3\x0f\x05\x81\xe1\x00\x24\x00\x00\x81\xf9\x00\x24\x00\x00\x0f\x85\x27\x4d\xc5\xfb\x8b\x0d\x2d\xa3\x0f\x05\x81\xe1\x00\x24\x00\x00\x81\xf9\x00\x24\x00\x00\x0f\x84\x0f\x4d\xc5\xfb\x81\x0d\x11\xa3\x0f\x05\x00\x24\x00\x00\x85\xc0\x0f\x84\x93\x5b\xc5\xfb\x83\xf8\x02\x0f\x85\xf4\x4c\xc5\xfb\x48\xb9\x00\x00\x00\x00\x02\x00\x00\x00\x48\x89\x8b\x98\x00\x00\x00\x31\xc0\xe9\xdc\x4c\xc5\xfb" },
+    { "first_person_hook", 0x4bbe045u, 19u,
+      {0x80,0xbb,0xd4,0x00,0x00,0x00,0x01,0x8b,0x83,0x98,0x00,0x00,0x00,0x0f,0x84,0xf6,0x0c,0x00,0x00}, "\xe9\x96\xb2\x3a\x04\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90" },
+};
+
+/* ZiZc3 skip-intro-logo patch. */
+static const struct exact_patch_site SKIP_INTRO_SITES[] = {
+    { "skip_intro_site_4477f50", 0x4477f50u, 16u,
+      {0xe9,0x4b,0xe8,0xff,0xff,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}, "\x81\x7f\x04\xa4\x5f\x0e\x05\x75\x02\xeb\xe8\xe9\x40\xe8\xff\xff" },
+    { "skip_intro_site_4477f43", 0x4477f43u, 9u,
+      {0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}, "\xc7\x47\x08\x01\x00\x00\x00\xeb\x0f" },
+};
+
 static const struct exact_patch_site NO_VIGNETTE_SITES[] = {
     { "no_vignette_0e722af", 0x00a722afu, 6u,
       {0x0f,0x85,0xa3,0x00,0x00,0x00}, {0xe9,0xa4,0x00,0x00,0x00,0x90} },
@@ -1299,7 +1335,19 @@ static const struct exact_patch_site NO_LENS_FLARE_SITES[] = {
 static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
     return apply_exact_patch_group(pid, base, WEATHER_FIX_SITES,
         sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]),
-        "weather_fix", already_active);
+        "weather_fix_v33", already_active);
+}
+
+static int apply_first_person(uint32_t pid, uint64_t base, int *already_active) {
+    return apply_exact_patch_group(pid, base, FIRST_PERSON_SITES,
+        sizeof(FIRST_PERSON_SITES) / sizeof(FIRST_PERSON_SITES[0]),
+        "first_person", already_active);
+}
+
+static int apply_skip_intro(uint32_t pid, uint64_t base, int *already_active) {
+    return apply_exact_patch_group(pid, base, SKIP_INTRO_SITES,
+        sizeof(SKIP_INTRO_SITES) / sizeof(SKIP_INTRO_SITES[0]),
+        "skip_intro", already_active);
 }
 
 static void update_live_globals(uint32_t pid, uint64_t base) {
@@ -1464,7 +1512,11 @@ static void format_opt_flags(char *buf, size_t sz) {
     if (g_site1_swapchain_cadence_120)
         len += (size_t)snprintf(buf + len, sz - len, ", SITE1 cadence 120");
     if (g_weather_fix)
-        len += (size_t)snprintf(buf + len, sz - len, ", Weather");
+        len += (size_t)snprintf(buf + len, sz - len, ", Weather v3.3");
+    if (g_skip_intro)
+        len += (size_t)snprintf(buf + len, sz - len, ", SkipIntro");
+    if (g_first_person)
+        len += (size_t)snprintf(buf + len, sz - len, ", FirstPerson");
     if (g_no_vignette)
         len += (size_t)snprintf(buf + len, sz - len, ", NoVignette");
     if (g_no_depth_of_field)
@@ -2044,6 +2096,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int hz_alr = 0, out_alr = 0, rt_half_alr = 0;
     int close_alr = 0, pro_taa2u_alr = 0, low_shad_alr = 0, low_shad2_alr = 0, rt_shad_alr = 0;
     int site1_cadence_alr = 0, weather_alr = 0, vignette_alr = 0;
+    int intro_alr = 0, first_person_alr = 0;
     int depth_of_field_alr = 0, lens_flare_alr = 0;
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     unsigned long found_ms = elapsed_ms();
@@ -2135,10 +2188,14 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
-    if (g_no_vignette || g_no_depth_of_field || g_no_lens_flare) {
+    if (g_skip_intro || g_first_person || g_no_vignette || g_no_depth_of_field || g_no_lens_flare) {
         if (strcmp(titleid, "PPSA38500")) {
-            logmsg("INFO", "visual fixes skipped: upstream XML targets PPSA38500 only");
+            logmsg("INFO", "startup/camera/visual patches skipped: upstream signatures target PPSA38500 only");
         } else {
+            if (g_skip_intro && apply_skip_intro(pid, base, &intro_alr))
+                logmsg("WARN", "skip_intro not applied; exact AppVer 01.002.001 bytes are required");
+            if (g_first_person && apply_first_person(pid, base, &first_person_alr))
+                logmsg("WARN", "first_person not applied; exact AppVer 01.002.001 bytes are required");
             if (g_no_vignette && apply_exact_patch_group(pid, base, NO_VIGNETTE_SITES,
                     sizeof(NO_VIGNETTE_SITES) / sizeof(NO_VIGNETTE_SITES[0]),
                     "no_vignette", &vignette_alr))
@@ -2202,6 +2259,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     format_opt_flags(flags, sizeof(flags));
     if (already1 && already2 && (!g_site1_swapchain_cadence_120 || site1_cadence_alr) &&
         (!g_weather_fix || weather_alr) &&
+        (!g_skip_intro || intro_alr) && (!g_first_person || first_person_alr) &&
         (!g_no_vignette || vignette_alr) &&
         (!g_no_depth_of_field || depth_of_field_alr) &&
         (!g_no_lens_flare || lens_flare_alr) &&
@@ -2260,13 +2318,13 @@ int main(void) {
     }
     log_open();
     load_settings();
-    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix,
+    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, skip_intro=%u, first_person=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix, g_skip_intro, g_first_person,
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
-    logmsg("INFO", "visual settings: weather_fix=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
-           g_weather_fix, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
+    logmsg("INFO", "startup/camera/visual settings: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
+           g_weather_fix, g_skip_intro, g_first_person, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
 #ifndef HOST_TEST
     logmsg("INFO", "console firmware %x.%02x", kernel_get_fw_version() >> 24,
            (kernel_get_fw_version() >> 16) & 0xff);
@@ -2342,13 +2400,13 @@ int main(void) {
             if (!first_session) {
                 load_settings();
                 build_patches(&patches);
-                logmsg("INFO", "reloaded settings for new launch (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-                       g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix,
+                logmsg("INFO", "reloaded settings for new launch (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, skip_intro=%u, first_person=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+                       g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix, g_skip_intro, g_first_person,
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
-                logmsg("INFO", "visual settings reloaded: weather_fix=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
-                       g_weather_fix, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
+                logmsg("INFO", "startup/camera/visual settings reloaded: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
+                       g_weather_fix, g_skip_intro, g_first_person, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
             }
             /* Freeze GTAVI before boot-time heap/settings init; always resumed below. */
             freeze_req = need_early_freeze();
