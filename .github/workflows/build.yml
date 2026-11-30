@@ -35,6 +35,8 @@ jobs:
         run: |
           clang-18 -DHOST_TEST -Wall -Wextra -Werror -Os src/test_resolution.c -o /tmp/test_resolution
           /tmp/test_resolution
+          clang-18 -DHOST_TEST -Wall -Wextra -Werror -Os src/test_patch_catalog.c -o /tmp/test_patch_catalog
+          /tmp/test_patch_catalog
 
       - name: Build ELF payload
         env:
