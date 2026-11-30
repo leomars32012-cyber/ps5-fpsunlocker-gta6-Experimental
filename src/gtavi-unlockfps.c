@@ -45,7 +45,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.18"
+#define TOOL_VERSION "1.20-exp1"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -250,6 +250,7 @@ static const uint32_t POOL_RVAS[10] = {
 #define G_REQUESTED_FRAMELOCK_RVA 0xe7bbb08u /* uint8_t:  0xff = auto   */
 #define G_MIN_FRAME_SEC_RVA       0xabab49cu /* float: fwTimer min dt   */
 #define G_TARGET_FRAME_SEC_RVA    0xabab4a0u /* float: fwTimer floor dt */
+#define G_MOTION_BLUR_RVA         0xc62c3ecu /* uint8_t: live MotionBlur global */
 
 #define CTX_OFF 32u
 
@@ -494,8 +495,9 @@ static const uint8_t MOTION_BLUR2_CTX[64] = {
 
 #define LOCK_PORT 47961 /* loopback UDP port held as a single-instance lock */
 
-#define POLL_USEC      100000u /* 100 ms: fast enough to beat render init, gentle on shell */
-#define FAST_POLL_USEC 1000u   /* 1 ms with pro_highres: freeze GTAVI before its heap init */
+#define POLL_USEC       100000u /* 100 ms: gentle standard process polling */
+#define EARLY_POLL_USEC 50000u  /* 50 ms: early graphics / boot work */
+#define FAST_POLL_USEC  1000u   /* 1 ms: heap initialization only */
 #define IDLE_POLL_USEC 500000u /* 500 ms: daemon sleep while GTAVI is already patched */
 #define WAIT_POLLS     6000u   /* 6000 * 100 ms = 10 min (one-shot mode) */
 #define LIST_TRIES    5u
@@ -1314,6 +1316,15 @@ static void update_live_globals(uint32_t pid, uint64_t base) {
         logmsg("OK", "updated fwTimer min/target frame floor to 1/3000s (1.0x speed)");
     } else {
         logmsg("WARN", "could not update fwTimer floor globals");
+    }
+
+    /* v1.20: apply the live MotionBlur global before the frame-time early return. */
+    if (!g_motion_blur) {
+        uint8_t zero = 0;
+        if (!proc_write(pid, base + G_MOTION_BLUR_RVA, &zero, 1))
+            logmsg("OK", "disabled live MotionBlur global");
+        else
+            logmsg("WARN", "could not update live MotionBlur global (non-fatal)");
     }
 
     if (proc_read(pid, base + G_TARGET_FRAMETIME_US_RVA, buf, 4))
@@ -2215,8 +2226,13 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     return EXIT_OK;
 }
 
+static int need_fast_poll(void) {
+    /* Keep 1 ms polling for heap changes that must precede allocation. */
+    return g_heap_pages != 0 || g_base_highres != 0;
+}
+
 static int need_early_freeze(void) {
-    return g_heap_pages != 0 || g_base_highres != 0 || g_output_res != 0 ||
+    return need_fast_poll() || g_output_res != 0 ||
            g_pro_rt_half != 0 || g_pro_taa2u != 0 || g_low_shadows != 0 ||
            g_low_reflections != 0 || g_low_volumetric != 0 || g_lod_scale != 0 ||
            g_low_bvh != 0 || g_motion_blur == 0;
@@ -2229,6 +2245,7 @@ int main(void) {
     unsigned skipped_n = 0, proc_n = 0, i;
     uint32_t patched_pid = 0;
     unsigned poll = 0, fails = 0;
+    unsigned long last_wait_log = 0;
     int first_session = 1;
     char flags[128];
 
@@ -2355,9 +2372,13 @@ int main(void) {
             continue;
         }
 
-        if (!g_daemon && !need_early_freeze() && poll && poll % 300u == 0)
-            logmsg("INFO", "still waiting for GTAVI (%u s)", poll / 10u);
-        usleep(need_early_freeze() ? FAST_POLL_USEC : POLL_USEC);
+        if (!g_daemon && !need_fast_poll() &&
+            elapsed_ms() - last_wait_log >= 30000ul) {
+            last_wait_log = elapsed_ms();
+            logmsg("INFO", "still waiting for GTAVI (%lu s)", last_wait_log / 1000ul);
+        }
+        usleep(need_fast_poll() ? FAST_POLL_USEC :
+               (need_early_freeze() ? EARLY_POLL_USEC : POLL_USEC));
     }
 
     notify("GTAVI was not started within 10 min. Closed.");
