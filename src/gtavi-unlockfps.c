@@ -2128,7 +2128,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int depth_of_field_alr = 0, lens_flare_alr = 0;
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     unsigned long found_ms = elapsed_ms();
-    char flags[160];
+    char flags[256];
     int match;
 
     logmsg("OK", "found %s pid %u%s, verifying eboot...", titleid, pid,
@@ -2333,7 +2333,7 @@ int main(void) {
     unsigned poll = 0, fails = 0;
     unsigned long last_wait_log = 0;
     int first_session = 1;
-    char flags[192];
+    char flags[256];
 
     clock_gettime(CLOCK_MONOTONIC, &g_t0);
 #ifndef HOST_TEST
