@@ -1232,8 +1232,34 @@ static const struct exact_patch_site WEATHER_FIX_SITES[] = {
       {0x83,0x3d,0xd4,0x64,0xab,0x09,0x00}, "\xe9\xd6\xe4\xa4\x07\xcc\xcc" },
 };
 
+/* Roll back every site touched by a failed multi-site patch group. This is
+ * especially important for injected code-cave + hook pairs: never leave a
+ * half-installed trampoline behind after a write/readback failure. */
+static int rollback_exact_patch_group(uint32_t pid, uint64_t base,
+                                      const struct exact_patch_site *sites,
+                                      size_t last, const char *group_name) {
+    uint8_t verify[512];
+    size_t i;
+    int ok = 1;
+    for (i = 0; i <= last; i++) {
+        const struct exact_patch_site *site = &sites[i];
+        if (proc_write(pid, base + site->rva, site->original, site->len) ||
+            proc_read(pid, base + site->rva, verify, site->len) ||
+            memcmp(verify, site->original, site->len)) {
+            logmsg("ERROR", "%s: rollback failed at %s (RVA 0x%x)",
+                   group_name, site->name, site->rva);
+            ok = 0;
+        } else {
+            logmsg("WARN", "%s: rolled back %s (RVA 0x%x)",
+                   group_name, site->name, site->rva);
+        }
+    }
+    return ok;
+}
+
 /* Preflight every site in one option group before its first write. Accept
- * only all-original or all-patched states; unknown/mixed groups are refused. */
+ * only all-original or all-patched states; unknown/mixed groups are refused.
+ * If a later write or readback fails, restore all touched sites to originals. */
 static int apply_exact_patch_group(uint32_t pid, uint64_t base,
                                    const struct exact_patch_site *sites, size_t n,
                                    const char *group_name, int *already_active) {
@@ -1277,12 +1303,14 @@ static int apply_exact_patch_group(uint32_t pid, uint64_t base,
         if (proc_write(pid, base + site->rva, site->patch, site->len)) {
             logmsg("WARN", "%s: write failed at %s (RVA 0x%x)",
                    group_name, site->name, site->rva);
+            rollback_exact_patch_group(pid, base, sites, i, group_name);
             return -1;
         }
         if (proc_read(pid, base + site->rva, cur, site->len) ||
             memcmp(cur, site->patch, site->len)) {
             logmsg("WARN", "%s: readback failed at %s (RVA 0x%x)",
                    group_name, site->name, site->rva);
+            rollback_exact_patch_group(pid, base, sites, i, group_name);
             return -1;
         }
         logmsg("OK", "%s: patched %s at RVA 0x%x", group_name, site->name, site->rva);
@@ -2305,7 +2333,7 @@ int main(void) {
     unsigned poll = 0, fails = 0;
     unsigned long last_wait_log = 0;
     int first_session = 1;
-    char flags[128];
+    char flags[192];
 
     clock_gettime(CLOCK_MONOTONIC, &g_t0);
 #ifndef HOST_TEST
