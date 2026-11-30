@@ -156,6 +156,8 @@ All options below default to **stock behavior** and can be combined with the pre
 | `motion_blur` | `0` / `1` | `1` | `1` leaves motion blur at the game default; `0` disables it at both guarded read sites. |
 | `low_shadows` | `0`–`3` | `0` | `1` selects the 1280 shadow-map tier; `2` additionally forces the faster soft-shadow filter; `3` also disables dynamic and LOD ray-traced shadows. Level 3 retains ocean water and global illumination. |
 | `low_reflections` | `0` / `1` | `0` | Reduces the environment reflection-map resolution from 256 to 128. |
+| `low_water` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Replaces the five-byte Water Wave FFT shift instruction with `xor ecx,ecx` + NOPs; the following store writes zero to the water FFT quality global. Exact-byte guarded. |
+| `low_ssao` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* One-shot guarded update of the SSAO sample-count global from `15` to `7`. It validates the `SetSSAOQuality` signature and refuses any value other than stock `15` or already-patched `7`; no per-frame polling or unsafe code overwrite. |
 | `low_volumetric` | `0` / `1` | `0` | Lowers both volumetric raymarch and volumetric lighting quality to tier 0. This is separate from `low_reflections`. |
 | `lod_scale` | `0`, or `50`–`100` | `0` | Sets draw distance to the requested percentage (`0` = stock). Lower values can reduce CPU and GPU load in dense scenes; values below 50 are rejected. |
 | `low_bvh` | `0` / `1` | `0` | Lowers ray-tracing BVH geometry-tree quality to reduce CPU and GPU RT overhead. |
