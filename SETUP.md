@@ -1,6 +1,6 @@
 # Configuration Guide (`fps.txt`)
 
-> **v1.20-exp1 note:** automatic HDMI 120 Hz negotiation from upstream v1.20 is intentionally not active in this experimental branch. Keep using the documented manual `refresh_hz=60|120` setting and the external 120 Hz workflow where applicable.
+> **v1.21-exp1 note:** automatic HDMI 120 Hz negotiation from upstream v1.20 is intentionally not active in this experimental branch. Keep using the documented manual `refresh_hz=60|120` setting and the external 120 Hz workflow where applicable.
 
 On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` with inline comments for every option. You can edit it anytime over FTP without rebuilding (out-of-range values are logged and fall back to their defaults).
 
@@ -14,6 +14,8 @@ res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
 weather_fix=1
+skip_intro=0
+first_person=0
 no_vignette=0
 no_depth_of_field=0
 no_lens_flare=0
@@ -101,12 +103,14 @@ These options are retained from the Experimental fork and are not part of the up
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
 | **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Independent experimental SITE1 immediate override. It does not force HDMI 120 Hz and is not a complete 120 FPS unlock. Keep off unless testing that isolated site. |
-| **`weather_fix`** | `0` / `1` | `1` | Restores weather variation for GTA VI `PPSA38500`, AppVer `01.002.001`. Seven original-byte checks and readback verification are required. |
+| **`weather_fix`** | `0` / `1` | `1` | Uses ZiZc3's story-aware Weather fix v3.3 for GTA VI `PPSA38500`, AppVer `01.002.001`: a 506-byte routine plus one hook, with exact-byte preflight, readback, and rollback on failure. |
+| **`skip_intro`** | `0` / `1` | `0` | Skips the Rockstar intro logos for `PPSA38500` `01.002.001`. Exact two-site group. |
+| **`first_person`** | `0` / `1` | `0` | Enables the on-foot first-/third-person toggle using **R3 + D-pad Right** for `PPSA38500` `01.002.001`; it does not force first-person permanently. |
 | **`no_vignette`** | `0` / `1` | `0` | Removes the driving/aiming vignette at the fork's two guarded sites for `PPSA38500` `01.002.001`. |
 | **`no_depth_of_field`** | `0` / `1` | `0` | Disables depth of field at the guarded site for `PPSA38500` `01.002.001`. |
 | **`no_lens_flare`** | `0` / `1` | `0` | Applies the three guarded lens-flare sites for `PPSA38500` `01.002.001`. The upstream patch notes a shared timecycle slot with bloom; verify visual scope in-game. |
 
-These fork-specific changes retain exact original-byte checks and readback verification. A mismatch skips the relevant option; they do not modify game files on disk.
+These fork-specific changes retain exact original-byte checks and readback verification. Multi-site groups are preflighted as a unit and touched sites are rolled back if a later write/readback fails. A mismatch skips the relevant option; they do not modify game files on disk.
 
 ---
 
