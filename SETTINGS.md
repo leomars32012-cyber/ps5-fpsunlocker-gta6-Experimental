@@ -180,15 +180,29 @@ Set it back to `0` to leave SITE1 to the normal FPS writer on the next fresh GTA
 
 ## Weather Fix *(GTA VI PPSA38500, AppVer 01.002.001)*
 
-The payload now includes ZiZc3's seven-site Weather fix. It restores rain, storms, fog and seasonal weather for the specific **PPSA38500 AppVer 01.002.001** build. It is enabled by default:
+The payload now includes ZiZc3's story-aware Weather fix v3.3 for the specific **PPSA38500 AppVer 01.002.001** build. It selects Rockstar's own season lists using the in-game month (Dec–Feb winter, Mar–May spring, Jun–Aug summer, Sep–Nov autumn). It is enabled by default:
 
 ```ini
 weather_fix=1
 ```
 
-Set `weather_fix=0` to disable it. The runtime patcher checks the original bytes at all seven sites before making any change, then verifies every write by reading it back. It skips the group if a site does not match the supported original bytes or if memory is already in a mixed original/patched state. If all seven replacements are already present, it recognizes the fix as already applied.
+Set `weather_fix=0` to disable it. The runtime patcher preflights both sites before writing: a 506-byte code routine at RVA `0x08f6a400` and its seven-byte hook at RVA `0x0151bf25`. It accepts only the all-original or all-patched state, verifies every write by reading it back, and rolls back touched sites if a later write/readback fails. The older seven-site Classic fix is no longer used by this setting; the two implementations must not be combined.
 
 This setting does not alter FPS, render resolution, or the swapchain cadence options. It is version-specific; do not assume it applies to other title IDs or game versions.
+
+## Startup and First-Person Camera Options *(GTA VI PPSA38500, AppVer 01.002.001)*
+
+The following optional patches are disabled by default and are appended automatically to an existing `fps.txt` if their keys are missing:
+
+```ini
+skip_intro=1
+first_person=1
+```
+
+- `skip_intro=1` skips the Rockstar logo movie at startup.
+- `first_person=1` enables the on-foot camera toggle: press **R3 + D-pad Right** to switch between first- and third-person. It does not force first-person permanently.
+
+Each feature is a two-site patch group. The payload verifies the complete original-byte state before writing, checks every write by readback, and rolls back touched sites if a later write/readback fails. Both are restricted to `PPSA38500` AppVer `01.002.001`.
 
 ## Visual Effects Fixes *(GTA VI PPSA38500, AppVer 01.002.001)*
 
