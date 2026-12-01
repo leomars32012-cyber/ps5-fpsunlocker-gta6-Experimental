@@ -153,7 +153,9 @@ static const uint32_t POOL_RVAS[10] = {
  *   lod_scale=50..100 : LodScale draw distance % (0 = stock, 50..100 = 0.50x..1.00x)
  *   low_bvh=1         : BvhQuality -> Tier 0 (lighter RT acceleration structure)
  *   low_water=1       : disable Water Wave FFT compute for PPSA38500 01.002.001
- *   low_ssao=1        : caps SetSSAOQuality sample count 15 -> 7 for PPSA38500 01.002.001 */
+ *   low_ssao=1        : caps SetSSAOQuality sample count 15 -> 7 for PPSA38500 01.002.001
+ *   low_sssr=1        : forces Tier 1 SSSR for PPSA38500 01.002.001
+ *   particle_density_pct=25..100 : scales ParticleDensity (0 = stock) for PPSA38500 01.002.001 */
 #define DEFAULT_PRO_TAA2U       0u
 #define DEFAULT_LOW_SHADOWS     0u
 #define DEFAULT_LOW_REFLECTIONS 0u
