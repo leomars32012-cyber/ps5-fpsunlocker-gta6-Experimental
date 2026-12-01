@@ -28,7 +28,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 llvm-18-dev make wget unzip
-          wget -q -O /tmp/sdk.zip https://github.com/ps5-payload-dev/sdk/releases/download/v0.43/ps5-payload-sdk.zip
+          SDK_URL="https://github.com/ps5-payload-dev/sdk/releases/download/v0.45/ps5-payload-sdk.zip"
+          SDK_SHA256="5fac64093d0e3e69f2584ce7935f24f703f622d9681f1495c85b9f00d1291a2c"
+          wget --fail --location --retry-connrefused --waitretry=2 --tries=3 --timeout=30 --output-document=/tmp/sdk.zip "$SDK_URL"
+          echo "$SDK_SHA256  /tmp/sdk.zip" | sha256sum --check --status
           sudo unzip -q -d /opt /tmp/sdk.zip
 
       - name: Run host unit tests
