@@ -2544,7 +2544,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_low_reflections || low_refl_alr) &&
         (!g_low_water || low_water_alr) && (!g_low_ssao || low_ssao_alr) &&
         (!g_low_sssr || low_sssr_alr) &&
-        (!g_particle_density_pct || particle_density_alr)
+        (!g_particle_density_pct || particle_density_alr) &&
         (!g_low_volumetric || low_vol_alr) &&
         (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
         (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
