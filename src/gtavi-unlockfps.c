@@ -35,12 +35,14 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#include "fg_runtime.h"
 
 #ifndef HOST_TEST
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include "ptwalk.h"
+#include "fg_runtime_blob.h"
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 #include <ps5/mdbg.h>
@@ -170,6 +172,7 @@ static const uint32_t POOL_RVAS[10] = {
 #define DEFAULT_PARTICLE_DENSITY_PCT 0u
 #define MIN_PARTICLE_DENSITY_PCT 25u
 #define MAX_PARTICLE_DENSITY_PCT 100u
+#define DEFAULT_FG_PROBE 0u
 
 /* RVAs relative to eboot.bin map base (vaddr 0x0 in ELF PHDR 0). */
 #define SITE1_RVA       0x3f73e51u /* mov eax, dword ptr [rbx + 0xe1c]  (6 bytes)  */
@@ -663,6 +666,7 @@ static uint32_t g_base_highres = DEFAULT_BASE_HIGHRES;
 static float g_scale;            /* final render scale (width and height aligned to multiples of four) */
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
 static uint32_t g_heap_pages;      /* 0 = leave the heap stock */
+static uint32_t g_fg_probe = DEFAULT_FG_PROBE;
 
 static unsigned long elapsed_ms(void) {
     struct timespec t;
@@ -766,6 +770,7 @@ static void load_settings(void) {
     int saw_particle_density_pct = 0;
     int saw_base_highres = 0;
     int saw_fwtimer_floor_mode = 0;
+    int saw_fg_probe = 0;
     FILE *f;
 
     g_pro_highres = DEFAULT_PRO_HIGHRES;
@@ -796,6 +801,7 @@ static void load_settings(void) {
     g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
     g_base_highres = DEFAULT_BASE_HIGHRES;
     g_fwtimer_floor_mode = DEFAULT_FWTIMER_FLOOR_MODE;
+    g_fg_probe = DEFAULT_FG_PROBE;
 
     f = fopen(CONF_PATH, "r");
     if (!f) {
@@ -860,7 +866,9 @@ static void load_settings(void) {
                        "low_ssao=%u\n"
                        "low_sssr=%u\n"
                        "particle_density_pct=%u\n"
-                       "base_highres=%u\n",
+                       "base_highres=%u\n"
+                       "# fg_probe: 0 = off (default), 1 = experimental native PS5 GPU frame generation (30->60 / 40->80)\n"
+                       "fg_probe=%u\n",
                        DEFAULT_FPS, DEFAULT_FWTIMER_FLOOR_MODE, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
                        DEFAULT_SKIP_INTRO, DEFAULT_FIRST_PERSON,
@@ -870,7 +878,7 @@ static void load_settings(void) {
                        DEFAULT_MOTION_BLUR, DEFAULT_LOW_SHADOWS, DEFAULT_LOW_REFLECTIONS,
                        DEFAULT_LOW_VOLUMETRIC, DEFAULT_LOD_SCALE, DEFAULT_LOW_BVH,
                        DEFAULT_LOW_WATER, DEFAULT_LOW_SSAO, DEFAULT_LOW_SSSR,
-                       DEFAULT_PARTICLE_DENSITY_PCT, DEFAULT_BASE_HIGHRES);
+                       DEFAULT_PARTICLE_DENSITY_PCT, DEFAULT_BASE_HIGHRES, DEFAULT_FG_PROBE);
             fclose(f);
             logmsg("INFO", "wrote default settings to %s", CONF_PATH);
         }
@@ -1020,6 +1028,10 @@ static void load_settings(void) {
             } else {
                 logmsg("WARN", "ignoring base_highres=%d (must be 0 or 1)", v);
             }
+        } else if (!strncmp(line, "fg_probe", 8)) {
+            saw_fg_probe = 1;
+            if (v == 0 || v == 1) g_fg_probe = (uint32_t)v;
+            else logmsg("WARN", "ignoring fg_probe=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "daemon", 6)) {
             saw_daemon = 1;
             if (v == 0 || v == 1) {
@@ -1040,7 +1052,7 @@ static void load_settings(void) {
         !saw_motion_blur || !saw_low_reflections ||
         !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh ||
         !saw_low_water || !saw_low_ssao || !saw_low_sssr ||
-        !saw_particle_density_pct || !saw_base_highres || !saw_fwtimer_floor_mode) {
+        !saw_particle_density_pct || !saw_base_highres || !saw_fwtimer_floor_mode || !saw_fg_probe) {
         f = fopen(CONF_PATH, "a");
         if (f) {
             if (!saw_pro_highres) {
@@ -1184,6 +1196,11 @@ static void load_settings(void) {
                 fprintf(f, "# fwtimer_floor_mode: 0 = established 1/3000s mode; 30 = experimental 1/30s (33.333 ms) timestep floor\n"
                            "fwtimer_floor_mode=%u\n", DEFAULT_FWTIMER_FLOOR_MODE);
                 logmsg("INFO", "appended default fwtimer_floor_mode=%u to %s", DEFAULT_FWTIMER_FLOOR_MODE, CONF_PATH);
+            }
+            if (!saw_fg_probe) {
+                fprintf(f, "# fg_probe: 0 = off (default), 1 = experimental native PS5 GPU frame generation (30->60 / 40->80)\n"
+                           "fg_probe=%u\n", DEFAULT_FG_PROBE);
+                logmsg("INFO", "appended default fg_probe=%u to %s", DEFAULT_FG_PROBE, CONF_PATH);
             }
             fclose(f);
         }
@@ -1824,6 +1841,8 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", LowVol");
     if (g_base_highres)
         len += (size_t)snprintf(buf + len, sz - len, ", BaseHR");
+    if (g_fg_probe)
+        len += (size_t)snprintf(buf + len, sz - len, ", NativeFG");
 }
 
 /* Transient heap pages needed for a w x h internal resolution at 4K output, from two
@@ -2454,6 +2473,8 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
     return 1;
 }
 
+#include "fg_integration.inc"
+
 static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_open,
                                struct patch_bundle *b) {
     uint64_t base = 0;
@@ -2467,6 +2488,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     int low_water_alr = 0, low_ssao_alr = 0;
     int low_sssr_alr = 0, particle_density_alr = 0;
+    int fg_probe_alr = 0, fg_probe_hooked = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[256];
     int match;
@@ -2500,6 +2522,13 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         } else if (!apply_base_highres_heap(pid, base)) {
             logmsg("WARN", "base_highres heap expansion not applied; continuing with stock heap");
         }
+    }
+    else if (g_fg_probe) {
+        if (verify_main_pool(pid, base, "fg_rt") &&
+            write_main_pool(pid, base, POOL_STOCK - 0x02000000ull, "fg_rt"))
+            logmsg("OK", "fg_rt: reserved 32 MB from main pool (%llu -> %llu MB)",
+                   (unsigned long long)(POOL_STOCK >> 20),
+                   (unsigned long long)((POOL_STOCK - 0x02000000ull) >> 20));
     }
     if (g_res_pct > 0)
         logmsg("INFO", "internal resolution %ux%u (scale %.5f)", g_res_w, g_res_h,
@@ -2680,8 +2709,21 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
+    if (g_fg_probe)
+        fg_probe_hooked = install_fg_runtime(pid, base, frozen, &fg_probe_alr);
+
     update_live_globals(pid, base);
     logmsg("OK", "all patches applied in %lu ms", elapsed_ms() - found_ms);
+
+#ifndef HOST_TEST
+    if (*frozen) {
+        if (kill((pid_t)pid, SIGCONT))
+            logmsg("WARN", "SIGCONT to pid %u failed before FG upscaler hooks", pid);
+        *frozen = 0;
+    }
+#endif
+    if (fg_probe_hooked)
+        hook_fg_rt_upscalers(pid, base);
 
     format_opt_flags(flags, sizeof(flags));
     if (fps_stock_mode()) {
@@ -2705,13 +2747,16 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_particle_density_pct || particle_density_alr) &&
         (!g_low_volumetric || low_vol_alr) &&
         (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
-        (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
+        (g_motion_blur || mb_alr) && (!g_fg_probe || fg_probe_alr) && !g_heap_pages && !g_base_highres) {
         notify("already active (Res %u%%%s).", g_res_pct, flags);
     } else if (taa2u_applied) {
         notify("FPS Unlocked, Res %u%%%s", g_res_pct, flags);
     } else {
         notify("FPS Unlocked%s", flags);
     }
+
+    if (fg_probe_hooked)
+        wait_and_dump_fg_runtime(pid, base);
 
     return EXIT_OK;
 }
@@ -2727,7 +2772,7 @@ static int need_early_freeze(void) {
            g_low_reflections != 0 || g_low_water != 0 || g_low_ssao != 0 ||
            g_low_sssr != 0 || g_particle_density_pct != 0 ||
            g_low_volumetric != 0 || g_lod_scale != 0 ||
-           g_low_bvh != 0 || g_motion_blur == 0 || g_fwtimer_floor_mode == 30u;
+           g_low_bvh != 0 || g_motion_blur == 0 || g_fwtimer_floor_mode == 30u || g_fg_probe != 0;
 }
 
 int main(void) {
@@ -2757,6 +2802,7 @@ int main(void) {
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
+    logmsg("INFO", "native frame generation: fg_probe=%u", g_fg_probe);
     logmsg("INFO", "performance candidates: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u, low_sssr=%u, particle_density_pct=%u",
            g_low_shadows, g_low_reflections, g_low_water, g_low_ssao, g_low_sssr, g_particle_density_pct);
     logmsg("INFO", "startup/camera/visual settings: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
@@ -2841,6 +2887,7 @@ int main(void) {
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
+                logmsg("INFO", "native frame generation reloaded: fg_probe=%u", g_fg_probe);
                 logmsg("INFO", "performance candidates reloaded: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u, low_sssr=%u, particle_density_pct=%u",
                        g_low_shadows, g_low_reflections, g_low_water, g_low_ssao, g_low_sssr, g_particle_density_pct);
                 logmsg("INFO", "startup/camera/visual settings reloaded: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
