@@ -237,6 +237,10 @@ static const uint32_t POOL_RVAS[10] = {
 /* LodScale (0xce8 -> 0xd796908) 16-byte load+store in ApplySettings: */
 #define LOD_SCALE_RVA       0x3f73f47u /* vmovss xmm0, [rbx+0xce8] + store  (16 bytes) */
 #define LOD_SCALE2_RVA      0x067a2c2fu /* secondary LodScale writer (16 bytes) */
+#define LOD_SCALE3_HOOK_RVA 0x038e70ccu /* vector LodScale initializer (8 bytes) */
+#define LOD_SCALE3_HOOK_LEN 8u
+#define LOD_SCALE3_CODE_RVA 0x08f6a800u /* 23-byte tail cave */
+#define LOD_SCALE3_CODE_LEN 23u
 #define LOD_SCALE_LEN       16u
 
 /* ParticleDensity (0xd20) load+store in ApplySettings; global is written once at boot. */
@@ -540,6 +544,17 @@ static const uint8_t LOD_SCALE2_CTX[64] = {
     0x06,0x03,0x89,0x05,0xe1,0xe8,0x9c,0x05,0x0f,0xb6,0x04,0x08,0xc5,0xe2,0x2a,0xc0,
     0xc5,0xfa,0x59,0x05,0x2d,0x73,0x4d,0x03,0xc5,0xfa,0x11,0x05,0xc9,0x3c,0xff,0x06,
     0xc5,0xfa,0x10,0x05,0xfd,0xc5,0x9c,0x05,0x48,0x8d,0x05,0x22,0x44,0x70,0x03,0xc6
+};
+
+/* The cave is confirmed zero-filled in the clean PPSA38500 01.002.001 EBOOT. */
+static const uint8_t LOD_SCALE3_CODE_CTX[64] = {0};
+
+/* 64-byte context for the vector LodScale initializer hook (site at +32, len 8). */
+static const uint8_t LOD_SCALE3_HOOK_CTX[64] = {
+    0x89,0xdf,0x44,0x89,0xf6,0xba,0x0e,0xae,0x33,0xea,0xe8,0x35,0x69,0x00,0x00,0xc4,
+    0xe2,0x79,0x18,0x0d,0x18,0x32,0x39,0x06,0xc5,0xfa,0x11,0x05,0xe4,0xd1,0xd9,0x08,
+    0xc5,0xf8,0x11,0x0d,0x34,0xf8,0xea,0x09,0x48,0xc7,0x05,0x39,0xf8,0xea,0x09,0x00,
+    0x00,0x00,0x00,0xc7,0x05,0x37,0xf8,0xea,0x09,0x00,0x00,0x20,0x41,0x80,0x25,0x50
 };
 
 /* 64-byte context for BvhQuality (0xcbc -> 0xa919914): */
@@ -1653,6 +1668,8 @@ struct patch_bundle {
     struct patch_site low_vol[2];
     struct patch_site lod_scale;
     struct patch_site lod_scale2;
+    struct patch_site lod_scale3_code;
+    struct patch_site lod_scale3_hook;
     struct patch_site low_sssr;
     struct patch_site particle_density;
     struct patch_site low_bvh;
@@ -2191,6 +2208,38 @@ static void build_patches(struct patch_bundle *b) {
             put32le(b->lod_scale2.patch + 1, float_bits(lod_f));
             memcpy(b->lod_scale2.patch + 5, lod2_tail, sizeof(lod2_tail));
         }
+
+        /* Preserve the four-float vector initializer, then override only element 0. */
+        b->lod_scale3_code.name = "lod_scale3_initializer_cave";
+        b->lod_scale3_code.rva = LOD_SCALE3_CODE_RVA;
+        b->lod_scale3_code.len = LOD_SCALE3_CODE_LEN;
+        b->lod_scale3_code.ctx = LOD_SCALE3_CODE_CTX;
+        {
+            static const uint8_t vector_store[8] = {
+                0xc5,0xf8,0x11,0x0d,0x00,0xc1,0x82,0x04
+            };
+            static const uint8_t scalar_store[6] = {
+                0xc7,0x05,0xf6,0xc0,0x82,0x04
+            };
+            static const uint8_t return_jump[5] = {
+                0xe9,0xbd,0xc8,0x97,0xfa
+            };
+            memcpy(b->lod_scale3_code.patch, vector_store, sizeof(vector_store));
+            memcpy(b->lod_scale3_code.patch + 8, scalar_store, sizeof(scalar_store));
+            put32le(b->lod_scale3_code.patch + 14, float_bits(lod_f));
+            memcpy(b->lod_scale3_code.patch + 18, return_jump, sizeof(return_jump));
+        }
+
+        b->lod_scale3_hook.name = "lod_scale3_initializer_hook";
+        b->lod_scale3_hook.rva = LOD_SCALE3_HOOK_RVA;
+        b->lod_scale3_hook.len = LOD_SCALE3_HOOK_LEN;
+        b->lod_scale3_hook.ctx = LOD_SCALE3_HOOK_CTX;
+        {
+            static const uint8_t hook_patch[8] = {
+                0xe9,0x2f,0x37,0x68,0x05,0x90,0x90,0x90
+            };
+            memcpy(b->lod_scale3_hook.patch, hook_patch, sizeof(hook_patch));
+        }
     }
 
     /* BvhQuality -> Tier 0 (0x3f7444f, 6B: mov eax, [rbx+0xcbc] -> xor eax, eax; nop*4): */
@@ -2523,11 +2572,22 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     if (g_low_volumetric)
         apply_site_group(pid, base, b->low_vol, 2, "low_volumetric", &low_vol_alr);
     if (g_lod_scale > 0) {
-        struct patch_site lod_sites[2];
+        struct patch_site lod_sites[4];
+        unsigned lod_site_count = 2;
         float lod_f = (float)g_lod_scale / 100.0f;
-        lod_sites[0] = b->lod_scale;
-        lod_sites[1] = b->lod_scale2;
-        if (apply_site_group(pid, base, lod_sites, 2, "lod_scale_writers", &lod_alr)) {
+        if (!strcmp(titleid, "PPSA38500")) {
+            /* Install the zero-checked cave before redirecting the initializer. */
+            lod_sites[0] = b->lod_scale3_code;
+            lod_sites[1] = b->lod_scale3_hook;
+            lod_sites[2] = b->lod_scale;
+            lod_sites[3] = b->lod_scale2;
+            lod_site_count = 4;
+        } else {
+            lod_sites[0] = b->lod_scale;
+            lod_sites[1] = b->lod_scale2;
+            logmsg("INFO", "lod_scale3 initializer hook skipped: PPSA38500 01.002.001 only");
+        }
+        if (apply_site_group(pid, base, lod_sites, lod_site_count, "lod_scale_writers", &lod_alr)) {
             if (write_live_global_u32(pid, base, G_LOD_SCALE_RVA,
                                       float_bits(lod_f), "lod_scale"))
                 logmsg("OK", "lod_scale live global set to %u%% (%.2f, one-shot)",
