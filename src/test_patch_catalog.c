@@ -172,12 +172,20 @@ int main(void) {
             fprintf(stderr, "ParticleDensity 100%% patch builder validation failed\\n");
             return 1;
         }
-        g_low_sssr = DEFAULT_LOW_SSSR;
-        g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
+        g_low_sssr = 1u;
+        g_particle_density_pct = 0u;
         if (!need_early_freeze()) {
-            fprintf(stderr, "New boot-time graphics options must request early freeze\\n");
+            fprintf(stderr, "low_sssr must request early freeze\\n");
             return 1;
         }
+        g_low_sssr = 0u;
+        g_particle_density_pct = 25u;
+        if (!need_early_freeze()) {
+            fprintf(stderr, "particle_density_pct must request early freeze\\n");
+            return 1;
+        }
+        g_low_sssr = DEFAULT_LOW_SSSR;
+        g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
         g_res_pct = DEFAULT_RES_PCT;
     }
 
