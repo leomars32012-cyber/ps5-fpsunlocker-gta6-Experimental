@@ -1,6 +1,6 @@
 # Configuration Guide (`fps.txt`)
 
-> **v1.20-exp1 note:** automatic HDMI 120 Hz negotiation from upstream v1.20 is intentionally not active in this experimental branch. Keep using the documented manual `refresh_hz=60|120` setting and the external 120 Hz workflow where applicable.
+> **v1.21-exp1 note:** automatic HDMI 120 Hz negotiation from upstream v1.20 is intentionally not active in this experimental branch. Keep using the documented manual `refresh_hz=60|120` setting and the external 120 Hz workflow where applicable.
 
 On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` with inline comments for every option. You can edit it anytime over FTP without rebuilding (out-of-range values are logged and fall back to their defaults).
 
@@ -10,10 +10,13 @@ On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` 
 
 ```ini
 fps=60
+fwtimer_floor_mode=0
 res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
 weather_fix=1
+skip_intro=0
+first_person=0
 no_vignette=0
 no_depth_of_field=0
 no_lens_flare=0
@@ -24,6 +27,10 @@ pro_rt_half=0
 pro_taa2u=0
 low_shadows=0
 low_reflections=0
+low_water=0
+low_ssao=0
+low_sssr=0
+particle_density_pct=0
 low_volumetric=0
 lod_scale=0
 low_bvh=0
@@ -38,7 +45,8 @@ daemon=0
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| **`fps`** | `30`–`120` | `60` | Target framerate cap. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap; nonzero values set the target framerate cap. fwTimer is controlled separately by `fwtimer_floor_mode`. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fwtimer_floor_mode`** | `0` / `30` | `0` | Independent of `fps`: `0` keeps the established `1/3000 s` timestep path; `30` applies the experimental `1/30 s` (`33.333 ms`) fwTimer floor for testing 30 Hz frame pacing. It can be combined with `fps=0`. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |
@@ -78,6 +86,10 @@ All options below default to **`0` (stock)** and require loading the payload **b
 | --- | --- | --- | --- |
 | **`low_shadows`** | `0`–`3` | `0` | `1` = lowers directional shadow map to `1280` (vs `2048`/`4096`); `2` = + fast soft-shadow filter (`12` → `2`); `3` = + disables dynamic & LOD ray-traced shadows for maximum GPU savings (keeps ocean water & GI intact). |
 | **`low_reflections`** | `0` / `1` | `0` | Lowers environment reflection map resolution from `256` to `128` (4× fewer pixels). |
+| **`low_water`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Replaces the Water Wave FFT shift operation so its following store writes zero to the water FFT quality global. Exact five-byte signature required. |
+| **`low_ssao`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Changes the complete five-byte `SetSSAOQuality` numerator instruction from `15` to `7`. The setter applies the reduced sample count on every invocation, including later graphics-settings changes. Exact-byte guarded; no polling. |
+| **`low_sssr`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Forces the per-frame SSSR tier selection from Tier 2 to Tier 1 using the verified five-byte branch patch and 64-byte context check. |
+| **`particle_density_pct`** | `0`, or `25`–`100` | `0` | *(PPSA38500 01.002.001 only)* Sets ParticleDensity to the requested percentage (`0` = stock; `25` = `0.25f`; `100` = `1.0f`). Patches the 16-byte `ApplySettings` load/store and performs one verified live-global write at boot; no polling. |
 | **`low_volumetric`** | `0` / `1` | `0` | Lowers volumetric clouds and fog quality (raymarch + lighting) to low tier for extra GPU FPS. |
 | **`lod_scale`** | `0`, or `50`–`100` | `0` | Draw distance percentage (`0` = stock `100%`, e.g. `75` = `75%`). Reduces **both CPU and GPU** load in dense city areas. |
 | **`low_bvh`** | `0` / `1` | `0` | Lowers the ray-tracing BVH geometry tree quality to reduce **CPU and GPU** RT overhead. |
@@ -101,12 +113,14 @@ These options are retained from the Experimental fork and are not part of the up
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
 | **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Independent experimental SITE1 immediate override. It does not force HDMI 120 Hz and is not a complete 120 FPS unlock. Keep off unless testing that isolated site. |
-| **`weather_fix`** | `0` / `1` | `1` | Restores weather variation for GTA VI `PPSA38500`, AppVer `01.002.001`. Seven original-byte checks and readback verification are required. |
+| **`weather_fix`** | `0` / `1` | `1` | Uses ZiZc3's story-aware Weather fix v3.3 for GTA VI `PPSA38500`, AppVer `01.002.001`: a 506-byte routine plus one hook, with exact-byte preflight, readback, and rollback on failure. |
+| **`skip_intro`** | `0` / `1` | `0` | Skips the Rockstar intro logos for `PPSA38500` `01.002.001`. Exact two-site group. |
+| **`first_person`** | `0` / `1` | `0` | Enables the on-foot first-/third-person toggle using **R3 + D-pad Right** for `PPSA38500` `01.002.001`; it does not force first-person permanently. |
 | **`no_vignette`** | `0` / `1` | `0` | Removes the driving/aiming vignette at the fork's two guarded sites for `PPSA38500` `01.002.001`. |
 | **`no_depth_of_field`** | `0` / `1` | `0` | Disables depth of field at the guarded site for `PPSA38500` `01.002.001`. |
 | **`no_lens_flare`** | `0` / `1` | `0` | Applies the three guarded lens-flare sites for `PPSA38500` `01.002.001`. The upstream patch notes a shared timecycle slot with bloom; verify visual scope in-game. |
 
-These fork-specific changes retain exact original-byte checks and readback verification. A mismatch skips the relevant option; they do not modify game files on disk.
+These fork-specific changes retain exact original-byte checks and readback verification. Multi-site groups are preflighted as a unit and touched sites are rolled back if a later write/readback fails. A mismatch skips the relevant option; they do not modify game files on disk.
 
 ---
 

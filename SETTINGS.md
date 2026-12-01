@@ -117,6 +117,17 @@ pro_highres=1
 
 ---
 
+## Independent FPS Cap and fwTimer Mode
+
+`fps` controls only the game's FPS cap. Set `fps=0` to retain the native FPS cap. The separate `fwtimer_floor_mode` controls the fwTimer timestep:
+
+```ini
+fps=0
+fwtimer_floor_mode=30
+```
+
+This combination keeps the native FPS cap while applying the experimental `1/30 s` (`33.333 ms`) fwTimer floor. `fwtimer_floor_mode=0` retains the established `1/3000 s` path. The two settings can be selected independently; `fps=0` no longer disables the fwTimer patches or live timer-global writes.
+
 ## Approximate FPS Benchmarks
 
 These are approximate community-reported ranges, not guaranteed results. FPS varies significantly by location, scene complexity, game version, and console cooling:
@@ -156,12 +167,18 @@ All options below default to **stock behavior** and can be combined with the pre
 | `motion_blur` | `0` / `1` | `1` | `1` leaves motion blur at the game default; `0` disables it at both guarded read sites. |
 | `low_shadows` | `0`–`3` | `0` | `1` selects the 1280 shadow-map tier; `2` additionally forces the faster soft-shadow filter; `3` also disables dynamic and LOD ray-traced shadows. Level 3 retains ocean water and global illumination. |
 | `low_reflections` | `0` / `1` | `0` | Reduces the environment reflection-map resolution from 256 to 128. |
+| `low_water` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Replaces the five-byte Water Wave FFT shift instruction with `xor ecx,ecx` + NOPs; the following store writes zero to the water FFT quality global. Exact-byte guarded. |
+| `low_ssao` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Exact-byte guarded patch changes the complete `SetSSAOQuality` numerator instruction from `15` to `7`. The setter then computes a maximum of 7 samples on every call, so later graphics-setting reapplications retain the cap; no polling. |
+| `low_sssr` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Changes the per-frame SSSR tier selection to Tier 1 instead of Tier 2 using the verified five-byte branch patch. |
+| `particle_density_pct` | `0`, or `25`–`100` | `0` | *(PPSA38500 01.002.001 only)* Sets ParticleDensity to the selected percentage (`0` = stock; `25` = `0.25f`; `100` = `1.0f`). A 16-byte `ApplySettings` patch preserves the value on later settings reapplications, with one verified live-global write at launch and no polling. |
 | `low_volumetric` | `0` / `1` | `0` | Lowers both volumetric raymarch and volumetric lighting quality to tier 0. This is separate from `low_reflections`. |
 | `lod_scale` | `0`, or `50`–`100` | `0` | Sets draw distance to the requested percentage (`0` = stock). Lower values can reduce CPU and GPU load in dense scenes; values below 50 are rejected. |
 | `low_bvh` | `0` / `1` | `0` | Lowers ray-tracing BVH geometry-tree quality to reduce CPU and GPU RT overhead. |
 | `pro_rt_half` | `0` / `1` | `0` | *(PS5 Pro)* Applies the RT/GI quality-tier override at all four GlobalIlluminationQuality reader sites. |
 | `base_highres` | `0` / `1` | `0` | *(Base PS5)* Dynamically expands the transient render heap and heap #2 based on `res_pct`: the smaller expansion is used at or below 75%; the larger expansion is used above 75%. The added memory is taken from the shared main pool. |
 | `pro_highres` | `0` / `1` | `0` | *(PS5 Pro)* Expands the render heap for higher internal resolutions; requires early payload loading and 4K output. |
+
+**Candidate mapping:** The fwTimer delta-time floor is already part of the core FPS-unlock path; no duplicate setting was added. The soft-shadow filter uses `low_shadows=2`, environment reflection maps use `low_reflections=1`, and point/spot RT shadow reductions use `low_shadows=3`. The additional candidates are `low_water=1`, `low_ssao=1` (setter-level SSAO sample cap), `low_sssr=1` (Tier 1 SSSR), and `particle_density_pct=25..100` (ParticleDensity scale). The latter two are guarded for PPSA38500 AppVer 01.002.001; ParticleDensity uses a one-shot live-global write plus its ApplySettings patch, not a periodic lock.
 
 **Memory caution:** These are experimental low-level changes. The heap options reduce the shared main pool to make room for render resources. Do not assume a higher resolution is stable solely because the payload reports that a heap patch was applied; validate game startup and sustained gameplay on the target console. No test in this guide requires running diagnostic commands on the console.
 
@@ -180,15 +197,29 @@ Set it back to `0` to leave SITE1 to the normal FPS writer on the next fresh GTA
 
 ## Weather Fix *(GTA VI PPSA38500, AppVer 01.002.001)*
 
-The payload now includes ZiZc3's seven-site Weather fix. It restores rain, storms, fog and seasonal weather for the specific **PPSA38500 AppVer 01.002.001** build. It is enabled by default:
+The payload now includes ZiZc3's story-aware Weather fix v3.3 for the specific **PPSA38500 AppVer 01.002.001** build. It restores the chapter-aware seasonal behavior using Rockstar's own season cycles, rather than leaving the game stuck on sunny weather. It is enabled by default:
 
 ```ini
 weather_fix=1
 ```
 
-Set `weather_fix=0` to disable it. The runtime patcher checks the original bytes at all seven sites before making any change, then verifies every write by reading it back. It skips the group if a site does not match the supported original bytes or if memory is already in a mixed original/patched state. If all seven replacements are already present, it recognizes the fix as already applied.
+Set `weather_fix=0` to disable it. The runtime patcher preflights both sites before writing: a 506-byte code routine at RVA `0x08f6a400` and its seven-byte hook at RVA `0x0151bf25`. It accepts only the all-original or all-patched state, verifies every write by reading it back, and rolls back touched sites if a later write/readback fails. The older seven-site Classic fix is no longer used by this setting; the two implementations must not be combined.
 
 This setting does not alter FPS, render resolution, or the swapchain cadence options. It is version-specific; do not assume it applies to other title IDs or game versions.
+
+## Startup and First-Person Camera Options *(GTA VI PPSA38500, AppVer 01.002.001)*
+
+The following optional patches are disabled by default and are appended automatically to an existing `fps.txt` if their keys are missing:
+
+```ini
+skip_intro=1
+first_person=1
+```
+
+- `skip_intro=1` skips the Rockstar logo movie at startup.
+- `first_person=1` enables the on-foot camera toggle: press **R3 + D-pad Right** to switch between first- and third-person. It does not force first-person permanently.
+
+Each feature is a two-site patch group. The payload verifies the complete original-byte state before writing, checks every write by readback, and rolls back touched sites if a later write/readback fails. Both are restricted to `PPSA38500` AppVer `01.002.001`.
 
 ## Visual Effects Fixes *(GTA VI PPSA38500, AppVer 01.002.001)*
 
