@@ -189,6 +189,44 @@ int main(void) {
         g_res_pct = DEFAULT_RES_PCT;
     }
 
-    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, and ParticleDensity.");
+    /* ShadowSoftShadows and LodScale also receive one-shot live-global
+     * initialization because ApplySettings can bypass their writer blocks. */
+    {
+        struct patch_bundle b;
+        static const uint8_t shadow_patch[6] = {
+            0x31,0xc0,0x90,0x90,0x90,0x90
+        };
+        static const uint8_t lod_80_patch[16] = {
+            0xb8,0xcd,0xcc,0x4c,0x3f,0xc5,0xf9,0x6e,
+            0xc0,0x89,0x05,0xb2,0x29,0x82,0x09,0x90
+        };
+        g_low_shadows = 2u;
+        g_lod_scale = 80u;
+        build_patches(&b);
+        if (G_SOFT_SHADOW_TIER_RVA != 0x0be86d14u ||
+            b.low_shadows2.rva != 0x03f74350u ||
+            b.low_shadows2.len != sizeof(shadow_patch) ||
+            memcmp(b.low_shadows2.patch, shadow_patch, sizeof(shadow_patch))) {
+            fprintf(stderr, "Soft-shadow live-global/patch validation failed\\n");
+            return 1;
+        }
+        if (G_LOD_SCALE_RVA != 0x0d796908u ||
+            b.lod_scale.rva != 0x03f73f47u ||
+            b.lod_scale.len != sizeof(lod_80_patch) ||
+            float_bits((float)80u / 100.0f) != 0x3f4ccccdu ||
+            memcmp(b.lod_scale.patch, lod_80_patch, sizeof(lod_80_patch))) {
+            fprintf(stderr, "LOD scale live-global/patch validation failed\\n");
+            return 1;
+        }
+        if (!need_early_freeze()) {
+            fprintf(stderr, "low_shadows/lod_scale must request early freeze\\n");
+            return 1;
+        }
+        g_low_shadows = DEFAULT_LOW_SHADOWS;
+        g_lod_scale = DEFAULT_LOD_SCALE;
+        g_res_pct = DEFAULT_RES_PCT;
+    }
+
+    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, ParticleDensity, SoftShadows, and LodScale.");
     return 0;
 }
