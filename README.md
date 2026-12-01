@@ -20,14 +20,14 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Usage
 
-1. Load `GTAVI UnlockFPS_v1.22-exp3.elf` through your Payload Manager (PLDMGR / `elfldr`).
+1. Load `GTAVI UnlockFPS_v1.22-exp5.elf` through your Payload Manager (PLDMGR / `elfldr`).
 2. A PS5 notification will appear confirming the payload is ready and waiting for GTAVI (`PPSA01547` / `PPSA29660` / `PPSA38500`) to launch *(up to 10 minutes in one-shot mode, or indefinitely when `daemon=1`)*.
 3. Start GTAVI *(load the payload **before** starting the game so `TAA2U` / `PSSR` scaling and optional buffer/RT settings apply before render targets are allocated)*.
 4. Once detected, the payload verifies the target code in memory, applies the patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
 
 ## Configuration
 
-The v1.22-exp3 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
+The v1.22-exp5 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
 
 ### Option groups at a glance
 
@@ -35,7 +35,7 @@ The v1.22-exp3 payload includes the following configurable controls. **Included 
 | --- | --- | --- |
 | **FPS & resolution** | `fps`, `res_pct`, `refresh_hz`, `output_res` | FPS target, internal render scale, 60/120 Hz timing, and optional 1440p/1080p output. |
 | **PS5 Pro** | `pro_highres`, `pro_rt_half`, `pro_taa2u` | Optional render-heap expansion, lower RT/GI quality tier, or TAA2U instead of PSSR. |
-| **Performance / graphics** | `motion_blur`, `low_shadows`, `low_reflections`, `low_water`, `low_ssao`, `low_volumetric`, `lod_scale`, `low_bvh` | Optional reductions to motion blur, shadow quality, reflection resolution, Water Wave FFT work, SSAO sample count, volumetric quality, draw distance, and RT BVH quality. |
+| **Performance / graphics** | `motion_blur`, `low_shadows`, `low_reflections`, `low_water`, `low_ssao`, `low_sssr`, `particle_density_pct`, `low_volumetric`, `lod_scale`, `low_bvh` | Optional reductions to motion blur, shadow quality, reflection resolution, Water Wave FFT work, SSAO sample count, volumetric quality, draw distance, and RT BVH quality. |
 | **Base PS5 high resolution** | `base_highres` | Experimental heap expansion for higher internal resolution on base PS5. |
 | **Fork-specific / guarded** | `site1_swapchain_cadence_120`, `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, `no_lens_flare` | Experimental cadence override, story-aware weather restoration, intro skip, first-person camera toggle, and visual fixes. |
 | **Stability / runtime** | `close_fix`, `daemon` | Game-close error fix and one-shot or persistent background operation. |
@@ -44,12 +44,13 @@ The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`
 
 **Version guards matter:** `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. Each group preflights its exact original bytes, verifies writes, and rolls back touched sites if a later write/readback fails. A mismatch causes the relevant group to be skipped; a setting is not a promise that a patch applies to another title or game build.
 
-See **[SETUP.md](SETUP.md)** for the complete v1.22-exp2 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
+See **[SETUP.md](SETUP.md)** for the complete v1.22-exp5 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
 
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 
 ```ini
 fps=60
+fwtimer_floor_mode=0
 res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
@@ -68,6 +69,10 @@ pro_taa2u=0
 motion_blur=1
 low_shadows=0
 low_reflections=0
+low_water=0
+low_ssao=0
+low_sssr=0
+particle_density_pct=0
 low_volumetric=0
 lod_scale=0
 low_bvh=0
@@ -78,7 +83,8 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap and fwTimer behavior untouched; nonzero values set the target framerate cap. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap; nonzero values set the target framerate cap. fwTimer timing is controlled independently by `fwtimer_floor_mode`. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fwtimer_floor_mode`** | `0` / `30` | `0` | Independent of `fps`: `0` keeps the established `1/3000 s` path; `30` applies the experimental `1/30 s` (`33.333 ms`) fwTimer floor. It can be combined with `fps=0`. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Experimental independent SITE1 immediate override to `120` (`B8 78 00 00 00 90`). It is not equivalent to `refresh_hz=120`, does not force HDMI 120 Hz, and is not a complete 120 FPS unlock. Keep off unless specifically testing this site. |
@@ -96,6 +102,10 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 | **`motion_blur`** | `0` / `1` | `1` | `0` disables motion blur; `1` keeps the game default. |
 | **`low_shadows`** | `0`–`3` | `0` | *(Experimental)* `1` lowers the shadow map tier; `2` also reduces soft-shadow filtering; `3` additionally disables dynamic and LOD ray-traced shadows. |
 | **`low_reflections`** | `0` / `1` | `0` | *(Experimental)* Reduces the environment reflection map from 256 to 128. |
+| **`low_water`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Reduces Water Wave FFT work using an exact five-byte instruction patch. |
+| **`low_ssao`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Changes the complete `SetSSAOQuality` numerator instruction from `15` to `7`; the setter retains the cap on later settings changes. |
+| **`low_sssr`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Forces the per-frame SSSR tier selection to Tier 1 using the verified branch patch. |
+| **`particle_density_pct`** | `0`, or `25`–`100` | `0` | *(PPSA38500 01.002.001 only)* Sets ParticleDensity to the requested percentage; the ApplySettings patch preserves it without polling. |
 | **`low_volumetric`** | `0` / `1` | `0` | *(Experimental)* Lowers volumetric raymarch and lighting quality independently of reflection-map resolution. |
 | **`lod_scale`** | `0`, or `50`–`100` | `0` | *(Experimental)* Scales draw distance to the selected percentage; can reduce CPU and GPU load. |
 | **`low_bvh`** | `0` / `1` | `0` | *(Experimental)* Reduces ray-tracing BVH quality to lower CPU/GPU RT overhead. |
@@ -140,7 +150,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 * **Startup / camera patches (`skip_intro`, `first_person`):** Optional ZiZc3 patches for `PPSA38500` AppVer `01.002.001`. `skip_intro=1` skips the Rockstar logo movie; `first_person=1` enables R3 + D-pad Right to toggle first/third person on foot. Both default to `0` and use exact-byte preflight, readback, and rollback.
 * **Visual fixes (`no_vignette`, `no_depth_of_field`, `no_lens_flare`):** Optional ZiZc3 patches for `PPSA38500` AppVer `01.002.001`. Each option is an independent exact-byte group; unknown or mixed memory states are refused, and every write is checked by readback. All three default to `0` (off).
 * **Close-Game `CE-108255-1` Fix (`close_fix=1`):** Bypasses the synchronous `SAVEDATAA00` / `SPACECHECK00.dat` probe (`0x65742c0`) so closing GTAVI no longer triggers `CE-108255-1`.
-* **Early Boot Freeze & Optional Tweaks:** Uses `SIGSTOP`/`SIGCONT` before engine init when boot-time options are enabled (`pro_highres`, `base_highres`, `output_res`, `pro_rt_half`, `pro_taa2u`, `motion_blur=0`, `low_shadows`, `low_reflections`, `low_volumetric`, `lod_scale`, `low_bvh`, plus `refresh_hz=120` flip-rate dividers).
+* **Early Boot Freeze & Optional Tweaks:** Uses `SIGSTOP`/`SIGCONT` before engine init when boot-time options are enabled (`pro_highres`, `base_highres`, `output_res`, `pro_rt_half`, `pro_taa2u`, `motion_blur=0`, `low_shadows`, `low_reflections`, `low_water`, `low_ssao`, `low_sssr`, `particle_density_pct`, `low_volumetric`, `lod_scale`, `low_bvh`, plus `refresh_hz=120` flip-rate dividers).
 * Uses kernel DMAP page-table writes on FW >= 8.40, or `mdbg_copyin` on older firmwares.
 
 ## Building from Source
@@ -150,7 +160,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 chmod +x build.sh
 ./build.sh
 ```
-The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.22-exp2.elf`.
+The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.22-exp5.elf`.
 
 ### Local `ps5-payload-sdk`
 ```sh
