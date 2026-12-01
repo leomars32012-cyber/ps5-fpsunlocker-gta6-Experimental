@@ -44,7 +44,7 @@ fg_shader_blob.h: fg_blend.s
 	  echo '};'; } > $@
 	rm -f fg_blend.o fg_blend.bin
 
-gtavi: fg_runtime_blob.h fg_shader_blob.h
+gtavi: fg_runtime_blob.h fg_shader_blob.h fg_integration.inc fg_runtime.h
 	$(CC) $(CFLAGS) -o "$(ELF)" gtavi-unlockfps.c ptwalk.c
 
 send: gtavi
