@@ -46,7 +46,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.22-exp2"
+#define TOOL_VERSION "1.22-exp3"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -59,7 +59,7 @@ static const char *const WANT_TITLE_IDS[] = {
 };
 
 #define DEFAULT_FPS         60u
-#define MIN_FPS             30u
+#define MIN_FPS             0u
 #define MAX_FPS             120u
 
 /* Internal TAA2U (PS5) / PSSR (PS5 Pro) render resolution % of output.
@@ -546,6 +546,9 @@ int sceKernelGetAppInfo(pid_t pid, void *info);
 static FILE *g_log;
 static struct timespec g_t0;
 static uint32_t g_target_fps = DEFAULT_FPS;
+
+/* fps=0 preserves the game's native FPS cap and fwTimer behavior. */
+static int fps_stock_mode(void) { return g_target_fps == 0u; }
 static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
 static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
@@ -706,7 +709,8 @@ static void load_settings(void) {
         f = fopen(CONF_PATH, "w");
         if (f) {
             fprintf(f, "# GTAVI Unlock FPS runtime patcher settings\n"
-                       "# fps: target FPS cap (30..120). On 60 Hz output: 30 = 30 FPS, 31..120 = up to 60 FPS.\n"
+                       "# fps: 0 = stock (leave native FPS cap and fwTimer untouched); 30..120 = target FPS cap.\n"
+                       "#   On 60 Hz output: 30 = 30 FPS, 31..120 = up to 60 FPS.\n"
                        "#   With forced 120 Hz + refresh_hz=120: 30, 40, 60, or 120 FPS hardware locks.\n"
                        "# res_pct: internal TAA2U (PS5) / PSSR (PS5 Pro) resolution %% of output:\n"
                        "#   0 = stock, 50 = 1080p (default), 55/60 = middle ground, 25..49 = experimental\n"
@@ -779,10 +783,10 @@ static void load_settings(void) {
             continue;
         v = atoi(eq + 1);
         if (!strncmp(line, "fps", 3)) {
-            if (v >= (int)MIN_FPS && v <= (int)MAX_FPS) {
+            if (v == 0 || (v >= 30 && v <= (int)MAX_FPS)) {
                 g_target_fps = (uint32_t)v;
             } else {
-                logmsg("WARN", "ignoring fps=%d (must be %u..%u)", v, MIN_FPS, MAX_FPS);
+                logmsg("WARN", "ignoring fps=%d (must be 0 or 30..%u)", v, MAX_FPS);
             }
         } else if (!strncmp(line, "res_pct", 7)) {
             saw_res_pct = 1;
@@ -1443,22 +1447,27 @@ static void update_live_globals(uint32_t pid, uint64_t base) {
     uint8_t buf[4];
     uint8_t floor_buf[4];
 
-    /* Set fwTimer min/target frame floor to 1/3000s (0x39aec33e, native RAGE value) */
-    put32le(floor_buf, 0x39aec33eu);
-    if (!proc_write(pid, base + G_MIN_FRAME_SEC_RVA, floor_buf, 4) &&
-        !proc_write(pid, base + G_TARGET_FRAME_SEC_RVA, floor_buf, 4)) {
-        logmsg("OK", "updated fwTimer min/target frame floor to 1/3000s (1.0x speed)");
-    } else {
-        logmsg("WARN", "could not update fwTimer floor globals");
-    }
-
-    /* v1.20: apply the live MotionBlur global before the frame-time early return. */
+    /* Optional live MotionBlur global remains independent of FPS mode. */
     if (!g_motion_blur) {
         uint8_t zero = 0;
         if (!proc_write(pid, base + G_MOTION_BLUR_RVA, &zero, 1))
             logmsg("OK", "disabled live MotionBlur global");
         else
             logmsg("WARN", "could not update live MotionBlur global (non-fatal)");
+    }
+
+    if (fps_stock_mode()) {
+        logmsg("INFO", "fps=0: preserving stock FPS cap, fwTimer code, and live frame-time globals");
+        return;
+    }
+
+    /* Unlock mode: apply fwTimer floor and live frame-time target. */
+    put32le(floor_buf, 0x39aec33eu);
+    if (!proc_write(pid, base + G_MIN_FRAME_SEC_RVA, floor_buf, 4) &&
+        !proc_write(pid, base + G_TARGET_FRAME_SEC_RVA, floor_buf, 4)) {
+        logmsg("OK", "updated fwTimer min/target frame floor to 1/3000s (1.0x speed)");
+    } else {
+        logmsg("WARN", "could not update fwTimer floor globals");
     }
 
     if (proc_read(pid, base + G_TARGET_FRAMETIME_US_RVA, buf, 4))
@@ -2320,11 +2329,14 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
-    if (apply_site(pid, base, &b->fps[0], &already1) ||
-        apply_site(pid, base, &b->fps[1], &already2)) {
+    if (!fps_stock_mode() &&
+        (apply_site(pid, base, &b->fps[0], &already1) ||
+         apply_site(pid, base, &b->fps[1], &already2))) {
         notify("write failed. Restart GTAVI and check %s", LOG_PATH);
         return EXIT_WRITE_FAIL;
     }
+    if (fps_stock_mode())
+        logmsg("INFO", "fps=0: skipping both FPS-cap writers and fwTimer unlock patches");
 
     if (g_site1_swapchain_cadence_120) {
         if (verify_site(pid, base, &b->site1_swapchain_cadence_120) != 1) {
@@ -2335,18 +2347,20 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
-    if (verify_site(pid, base, &b->timestep) == 1) {
-        if (apply_site(pid, base, &b->timestep, &already_ts))
-            logmsg("WARN", "fwTimer floor code patch failed; relying on RAM write");
-    } else {
-        logmsg("WARN", "fwTimer floor context mismatch");
-    }
+    if (!fps_stock_mode()) {
+        if (verify_site(pid, base, &b->timestep) == 1) {
+            if (apply_site(pid, base, &b->timestep, &already_ts))
+                logmsg("WARN", "fwTimer floor code patch failed; relying on RAM write");
+        } else {
+            logmsg("WARN", "fwTimer floor code context mismatch");
+        }
 
-    if (verify_site(pid, base, &b->timestep2) == 1) {
-        if (apply_site(pid, base, &b->timestep2, &already_ts2))
-            logmsg("WARN", "fwTimer floor2 patch failed");
-    } else {
-        logmsg("WARN", "fwTimer floor2 context mismatch");
+        if (verify_site(pid, base, &b->timestep2) == 1) {
+            if (apply_site(pid, base, &b->timestep2, &already_ts2))
+                logmsg("WARN", "fwTimer floor2 patch failed");
+        } else {
+            logmsg("WARN", "fwTimer floor2 context mismatch");
+        }
     }
 
     if (g_refresh_hz == 120) {
@@ -2366,7 +2380,9 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     logmsg("OK", "all patches applied in %lu ms", elapsed_ms() - found_ms);
 
     format_opt_flags(flags, sizeof(flags));
-    if (already1 && already2 && (!g_site1_swapchain_cadence_120 || site1_cadence_alr) &&
+    if (fps_stock_mode()) {
+        notify("Stock FPS mode%s", flags);
+    } else if (already1 && already2 && (!g_site1_swapchain_cadence_120 || site1_cadence_alr) &&
         (!g_weather_fix || weather_alr) &&
         (!g_skip_intro || intro_alr) && (!g_first_person || first_person_alr) &&
         (!g_no_vignette || vignette_alr) &&
