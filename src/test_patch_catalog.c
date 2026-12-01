@@ -133,6 +133,54 @@ int main(void) {
         return 1;
     }
 
-    puts("Patch catalog OK: Weather v3.3, first-person, skip-intro, Water FFT, and setter-level SSAO cap.");
+
+    /* New PPSA38500 01.002.001 graphics candidates: SSSR Tier 1 and
+     * ParticleDensity scale. The latter patches ApplySettings and writes the
+     * live float once; no periodic lock/polling is introduced. */
+    {
+        struct patch_bundle b;
+        static const uint8_t sssr_patch[5] = {0xeb,0x19,0x90,0x90,0x90};
+        static const uint8_t density_25_patch[16] = {
+            0xb8,0x00,0x00,0x80,0x3e,0xc5,0xf9,0x6e,0xc0,
+            0x89,0x05,0x60,0x77,0xa0,0x06,0x90
+        };
+        static const uint8_t density_100_patch[16] = {
+            0xb8,0x00,0x00,0x80,0x3f,0xc5,0xf9,0x6e,0xc0,
+            0x89,0x05,0x60,0x77,0xa0,0x06,0x90
+        };
+        g_res_pct = 0u;
+        g_low_sssr = 1u;
+        g_particle_density_pct = 25u;
+        build_patches(&b);
+        if (b.low_sssr.rva != 0x063344a2u || b.low_sssr.len != 5u ||
+            b.low_sssr.ctx != LOW_SSSR_CTX ||
+            memcmp(b.low_sssr.patch, sssr_patch, sizeof(sssr_patch))) {
+            fprintf(stderr, "SSSR Tier 1 patch builder validation failed\\n");
+            return 1;
+        }
+        if (b.particle_density.rva != 0x03f73f91u ||
+            b.particle_density.len != 16u ||
+            b.particle_density.ctx != PARTICLE_DENSITY_CTX ||
+            G_PARTICLE_DENSITY_RVA != 0x0a97b700u ||
+            memcmp(b.particle_density.patch, density_25_patch, sizeof(density_25_patch))) {
+            fprintf(stderr, "ParticleDensity 25%% patch builder validation failed\\n");
+            return 1;
+        }
+        g_particle_density_pct = 100u;
+        build_patches(&b);
+        if (memcmp(b.particle_density.patch, density_100_patch, sizeof(density_100_patch))) {
+            fprintf(stderr, "ParticleDensity 100%% patch builder validation failed\\n");
+            return 1;
+        }
+        g_low_sssr = DEFAULT_LOW_SSSR;
+        g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
+        if (!need_early_freeze()) {
+            fprintf(stderr, "New boot-time graphics options must request early freeze\\n");
+            return 1;
+        }
+        g_res_pct = DEFAULT_RES_PCT;
+    }
+
+    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, and ParticleDensity.");
     return 0;
 }
