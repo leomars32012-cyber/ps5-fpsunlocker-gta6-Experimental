@@ -2076,7 +2076,7 @@ static void build_patches(struct patch_bundle *b) {
     b->low_vol[1].patch[1] = 0xc0;
     memset(b->low_vol[1].patch + 2, 0x90, 4);
 
-    /* LodScale (0x3f73f47, 16B: mov eax, <f32>; vmovd xmm0, eax; mov [0xd796908], eax; nop): */
+    /* Per-frame SSSR tier selection: force Tier 1 instead of Tier 2. */
     b->low_sssr.name = "low_sssr";
     b->low_sssr.rva = LOW_SSSR_RVA;
     b->low_sssr.len = LOW_SSSR_LEN;
@@ -2085,6 +2085,7 @@ static void build_patches(struct patch_bundle *b) {
     b->low_sssr.patch[1] = 0x19;
     memset(b->low_sssr.patch + 2, 0x90, 3);
 
+    /* ParticleDensity (0xd20) ApplySettings load/store, 16-byte replacement. */
     b->particle_density.name = "particle_density";
     b->particle_density.rva = PARTICLE_DENSITY_RVA;
     b->particle_density.len = PARTICLE_DENSITY_LEN;
@@ -2101,6 +2102,7 @@ static void build_patches(struct patch_bundle *b) {
         memcpy(b->particle_density.patch + 5, tail, sizeof(tail));
     }
 
+    /* LodScale (0x3f73f47, 16B: mov eax, <f32>; vmovd xmm0, eax; mov [0xd796908], eax; nop): */
     b->lod_scale.name = "lod_scale";
     b->lod_scale.rva = LOD_SCALE_RVA;
     b->lod_scale.len = LOD_SCALE_LEN;
