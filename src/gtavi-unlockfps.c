@@ -485,7 +485,7 @@ static const uint8_t RT_LOD_SHADOWS_CTX[64] = {
     0x00,0x8b,0xb3,0x40,0x01,0x00,0x00,0x44,0x8b,0x83,0xf8,0x01,0x00,0x00,0x44,0x8b
 };
 
-/* 64-byte context for LodScale (0xce8 -> 0xd796908) 16-byte load+store: */
+/* 64-byte context for ParticleDensity (0xd20 load+store, site at +32): */
 static const uint8_t PARTICLE_DENSITY_CTX[64] = {
     0x00,0x00,0x88,0x05,0x07,0x12,0x14,0x09,0x8b,0x83,0xc4,0x0c,0x00,0x00,0x89,0x05,
     0x07,0x78,0x48,0x09,0x8b,0x83,0x24,0x0d,0x00,0x00,0x89,0x05,0x6b,0x77,0xa0,0x06,
@@ -2595,8 +2595,8 @@ int main(void) {
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
-    logmsg("INFO", "performance candidates: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u",
-           g_low_shadows, g_low_reflections, g_low_water, g_low_ssao);
+    logmsg("INFO", "performance candidates: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u, low_sssr=%u, particle_density_pct=%u",
+           g_low_shadows, g_low_reflections, g_low_water, g_low_ssao, g_low_sssr, g_particle_density_pct);
     logmsg("INFO", "startup/camera/visual settings: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
            g_weather_fix, g_skip_intro, g_first_person, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
 #ifndef HOST_TEST
@@ -2679,8 +2679,8 @@ int main(void) {
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
-                logmsg("INFO", "performance candidates reloaded: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u",
-                       g_low_shadows, g_low_reflections, g_low_water, g_low_ssao);
+                logmsg("INFO", "performance candidates reloaded: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u, low_sssr=%u, particle_density_pct=%u",
+                       g_low_shadows, g_low_reflections, g_low_water, g_low_ssao, g_low_sssr, g_particle_density_pct);
                 logmsg("INFO", "startup/camera/visual settings reloaded: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
                        g_weather_fix, g_skip_intro, g_first_person, g_no_vignette, g_no_depth_of_field, g_no_lens_flare);
             }
