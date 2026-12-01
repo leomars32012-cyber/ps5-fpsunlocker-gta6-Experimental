@@ -46,7 +46,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.22-exp4"
+#define TOOL_VERSION "1.22-exp5"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -164,6 +164,10 @@ static const uint32_t POOL_RVAS[10] = {
 #define DEFAULT_LOW_BVH         0u
 #define DEFAULT_LOW_WATER       0u
 #define DEFAULT_LOW_SSAO        0u
+#define DEFAULT_LOW_SSSR        0u
+#define DEFAULT_PARTICLE_DENSITY_PCT 0u
+#define MIN_PARTICLE_DENSITY_PCT 25u
+#define MAX_PARTICLE_DENSITY_PCT 100u
 
 /* RVAs relative to eboot.bin map base (vaddr 0x0 in ELF PHDR 0). */
 #define SITE1_RVA       0x3f73e51u /* mov eax, dword ptr [rbx + 0xe1c]  (6 bytes)  */
@@ -229,6 +233,15 @@ static const uint32_t POOL_RVAS[10] = {
 /* LodScale (0xce8 -> 0xd796908) 16-byte load+store in ApplySettings: */
 #define LOD_SCALE_RVA       0x3f73f47u /* vmovss xmm0, [rbx+0xce8] + store  (16 bytes) */
 #define LOD_SCALE_LEN       16u
+
+/* ParticleDensity (0xd20) load+store in ApplySettings; global is written once at boot. */
+#define PARTICLE_DENSITY_RVA 0x03f73f91u
+#define PARTICLE_DENSITY_LEN 16u
+#define G_PARTICLE_DENSITY_RVA 0x0a97b700u
+
+/* Per-frame SSSR tier selection: force Tier 1 instead of Tier 2. */
+#define LOW_SSSR_RVA 0x063344a2u
+#define LOW_SSSR_LEN 5u
 
 /* BvhQuality (0xcbc -> 0xa919914) load in ApplySettings: */
 #define LOW_BVH_RVA         0x3f7444fu /* mov eax, dword ptr [rbx + 0xcbc]  (6 bytes)  */
@@ -473,6 +486,22 @@ static const uint8_t RT_LOD_SHADOWS_CTX[64] = {
 };
 
 /* 64-byte context for LodScale (0xce8 -> 0xd796908) 16-byte load+store: */
+static const uint8_t PARTICLE_DENSITY_CTX[64] = {
+    0x00,0x00,0x88,0x05,0x07,0x12,0x14,0x09,0x8b,0x83,0xc4,0x0c,0x00,0x00,0x89,0x05,
+    0x07,0x78,0x48,0x09,0x8b,0x83,0x24,0x0d,0x00,0x00,0x89,0x05,0x6b,0x77,0xa0,0x06,
+    0xc5,0xfa,0x10,0x83,0x20,0x0d,0x00,0x00,0xc5,0xfa,0x11,0x05,0x5f,0x77,0xa0,0x06,
+    0x8b,0x83,0x28,0x0d,0x00,0x00,0x85,0xc0,0x0f,0x88,0x51,0x01,0x00,0x00,0xb1,0x01
+};
+
+/* 64-byte context for SSSR tier selection (site at +32, len 5). */
+static const uint8_t LOW_SSSR_CTX[64] = {
+    0x35,0x29,0x81,0x93,0x03,0x4a,0x63,0x54,0xb0,0xf0,0x48,0x01,0xc2,0x31,0xc0,0xe8,
+    0x0a,0x97,0xc6,0xfa,0x48,0x8d,0x05,0x03,0x85,0x78,0x03,0x42,0x8b,0x4c,0xb0,0xf0,
+    0xb8,0x02,0x00,0x00,0x00,0x83,0xf9,0x02,0x74,0x16,0x83,0xf9,0x1e,0x74,0x11,0x83,
+    0xf9,0x0d,0x75,0x07,0xb8,0x03,0x00,0x00,0x00,0xeb,0x05,0xb8,0x01,0x00,0x00,0x00
+};
+
+/* 64-byte context for LodScale (site at +32, len 16). */
 static const uint8_t LOD_SCALE_CTX[64] = {
     0x8d,0x71,0x07,0x89,0x0d,0xa0,0xe3,0xf5,0x07,0x89,0x15,0x82,0xe3,0xf5,0x07,0x89,
     0x35,0x80,0xe3,0xf5,0x07,0x39,0xc8,0x74,0x07,0xc6,0x05,0x79,0x09,0xf1,0x07,0x01,
@@ -580,6 +609,8 @@ static uint32_t g_motion_blur = DEFAULT_MOTION_BLUR;
 static uint32_t g_low_volumetric = DEFAULT_LOW_VOLUMETRIC;
 static uint32_t g_low_water = DEFAULT_LOW_WATER;
 static uint32_t g_low_ssao = DEFAULT_LOW_SSAO;
+static uint32_t g_low_sssr = DEFAULT_LOW_SSSR;
+static uint32_t g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
 static uint32_t g_base_highres = DEFAULT_BASE_HIGHRES;
 static float g_scale;            /* final render scale (width and height aligned to multiples of four) */
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
@@ -683,6 +714,8 @@ static void load_settings(void) {
     int saw_low_bvh = 0;
     int saw_low_water = 0;
     int saw_low_ssao = 0;
+    int saw_low_sssr = 0;
+    int saw_particle_density_pct = 0;
     int saw_base_highres = 0;
     int saw_fwtimer_floor_mode = 0;
     FILE *f;
@@ -711,6 +744,8 @@ static void load_settings(void) {
     g_low_bvh = DEFAULT_LOW_BVH;
     g_low_water = DEFAULT_LOW_WATER;
     g_low_ssao = DEFAULT_LOW_SSAO;
+    g_low_sssr = DEFAULT_LOW_SSSR;
+    g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
     g_base_highres = DEFAULT_BASE_HIGHRES;
     g_fwtimer_floor_mode = DEFAULT_FWTIMER_FLOOR_MODE;
 
@@ -747,6 +782,8 @@ static void load_settings(void) {
                        "# low_bvh: 0 = stock (default), 1 = lower RT BVH quality (experimental)\n"
                        "# low_water: 0 = stock (default), 1 = disable Water Wave FFT compute for PPSA38500 01.002.001\n"
                        "# low_ssao: 0 = stock (default), 1 = lower SSAO sample count 15 -> 7 for PPSA38500 01.002.001\n"
+                       "# low_sssr: 0 = stock (default), 1 = force Tier 1 SSSR (PPSA38500 01.002.001)\n"
+                       "# particle_density_pct: 0 = stock, 25..100 = ParticleDensity percentage (PPSA38500 01.002.001)\n"
                        "# base_highres: 0 = off, 1 = dynamic Base PS5 heap expansion selected by res_pct (experimental)\n"
                        "fps=%u\n"
                        "fwtimer_floor_mode=%u\n"
@@ -773,6 +810,8 @@ static void load_settings(void) {
                        "low_bvh=%u\n"
                        "low_water=%u\n"
                        "low_ssao=%u\n"
+                       "low_sssr=%u\n"
+                       "particle_density_pct=%u\n"
                        "base_highres=%u\n",
                        DEFAULT_FPS, DEFAULT_FWTIMER_FLOOR_MODE, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
@@ -782,7 +821,8 @@ static void load_settings(void) {
                        DEFAULT_PRO_HIGHRES, DEFAULT_CLOSE_FIX, DEFAULT_PRO_TAA2U,
                        DEFAULT_MOTION_BLUR, DEFAULT_LOW_SHADOWS, DEFAULT_LOW_REFLECTIONS,
                        DEFAULT_LOW_VOLUMETRIC, DEFAULT_LOD_SCALE, DEFAULT_LOW_BVH,
-                       DEFAULT_LOW_WATER, DEFAULT_LOW_SSAO, DEFAULT_BASE_HIGHRES);
+                       DEFAULT_LOW_WATER, DEFAULT_LOW_SSAO, DEFAULT_LOW_SSSR,
+                       DEFAULT_PARTICLE_DENSITY_PCT, DEFAULT_BASE_HIGHRES);
             fclose(f);
             logmsg("INFO", "wrote default settings to %s", CONF_PATH);
         }
@@ -915,6 +955,16 @@ static void load_settings(void) {
             saw_low_ssao = 1;
             if (v == 0 || v == 1) g_low_ssao = (uint32_t)v;
             else logmsg("WARN", "ignoring low_ssao=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "low_sssr", 8)) {
+            saw_low_sssr = 1;
+            if (v == 0 || v == 1) g_low_sssr = (uint32_t)v;
+            else logmsg("WARN", "ignoring low_sssr=%d (must be 0 or 1)", v);
+        } else if (!strncmp(line, "particle_density_pct", 20)) {
+            saw_particle_density_pct = 1;
+            if (v == 0 || (v >= (int)MIN_PARTICLE_DENSITY_PCT && v <= (int)MAX_PARTICLE_DENSITY_PCT))
+                g_particle_density_pct = (uint32_t)v;
+            else logmsg("WARN", "ignoring particle_density_pct=%d (must be 0 or %u..%u)",
+                        v, MIN_PARTICLE_DENSITY_PCT, MAX_PARTICLE_DENSITY_PCT);
         } else if (!strncmp(line, "base_highres", 12)) {
             saw_base_highres = 1;
             if (v == 0 || v == 1) {
@@ -941,7 +991,8 @@ static void load_settings(void) {
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_motion_blur || !saw_low_reflections ||
         !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh ||
-        !saw_low_water || !saw_low_ssao || !saw_base_highres || !saw_fwtimer_floor_mode) {
+        !saw_low_water || !saw_low_ssao || !saw_low_sssr ||
+        !saw_particle_density_pct || !saw_base_highres || !saw_fwtimer_floor_mode) {
         f = fopen(CONF_PATH, "a");
         if (f) {
             if (!saw_pro_highres) {
@@ -1065,6 +1116,16 @@ static void load_settings(void) {
                 fprintf(f, "# low_ssao: 0 = stock (default), 1 = lower SSAO samples from 15 to 7 (PPSA38500 01.002.001)\\n"
                            "low_ssao=%u\\n", DEFAULT_LOW_SSAO);
                 logmsg("INFO", "appended default low_ssao=%u to %s", DEFAULT_LOW_SSAO, CONF_PATH);
+            }
+            if (!saw_low_sssr) {
+                fprintf(f, "# low_sssr: 0 = stock (default), 1 = force Tier 1 SSSR (PPSA38500 01.002.001)\n"
+                           "low_sssr=%u\n", DEFAULT_LOW_SSSR);
+                logmsg("INFO", "appended default low_sssr=%u to %s", DEFAULT_LOW_SSSR, CONF_PATH);
+            }
+            if (!saw_particle_density_pct) {
+                fprintf(f, "# particle_density_pct: 0 = stock, 25..100 = ParticleDensity percentage (PPSA38500 01.002.001)\n"
+                           "particle_density_pct=%u\n", DEFAULT_PARTICLE_DENSITY_PCT);
+                logmsg("INFO", "appended default particle_density_pct=%u to %s", DEFAULT_PARTICLE_DENSITY_PCT, CONF_PATH);
             }
             if (!saw_base_highres) {
                 fprintf(f, "# base_highres: 0 = off (default), 1 = base PS5 heap expansion for higher res_pct (experimental)\n"
@@ -1556,6 +1617,8 @@ struct patch_bundle {
     struct patch_site low_reflections;
     struct patch_site low_vol[2];
     struct patch_site lod_scale;
+    struct patch_site low_sssr;
+    struct patch_site particle_density;
     struct patch_site low_bvh;
     struct patch_site motion_blur[2];
 };
@@ -1621,6 +1684,29 @@ static void apply_optional_site(uint32_t pid, uint64_t base,
     }
 }
 
+static void apply_particle_density(uint32_t pid, uint64_t base,
+                                   const struct patch_site *site, int *already_active) {
+    uint8_t value[4], verify[4];
+    int site_already = 0;
+    uint32_t bits = float_bits((float)g_particle_density_pct / 100.0f);
+
+    *already_active = 0;
+    if (!apply_site_group(pid, base, site, 1, "particle_density", &site_already)) {
+        logmsg("WARN", "particle_density patch preflight/write failed; live global not changed");
+        return;
+    }
+
+    put32le(value, bits);
+    if (proc_write(pid, base + G_PARTICLE_DENSITY_RVA, value, sizeof(value)) ||
+        proc_read(pid, base + G_PARTICLE_DENSITY_RVA, verify, sizeof(verify)) ||
+        memcmp(verify, value, sizeof(value))) {
+        logmsg("WARN", "particle_density live global write/readback failed");
+        return;
+    }
+    logmsg("OK", "particle_density live global set to %u%% (one-shot)", g_particle_density_pct);
+    *already_active = site_already;
+}
+
 static void format_opt_flags(char *buf, size_t sz) {
     size_t len = 0;
     buf[0] = '\0';
@@ -1656,6 +1742,10 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", LowWater");
     if (g_low_ssao)
         len += (size_t)snprintf(buf + len, sz - len, ", LowSSAO");
+    if (g_low_sssr)
+        len += (size_t)snprintf(buf + len, sz - len, ", LowSSSR");
+    if (g_particle_density_pct)
+        len += (size_t)snprintf(buf + len, sz - len, ", Particles %u%%", g_particle_density_pct);
     if (g_lod_scale)
         len += (size_t)snprintf(buf + len, sz - len, ", LOD %u%%", g_lod_scale);
     if (g_low_bvh)
@@ -1985,6 +2075,30 @@ static void build_patches(struct patch_bundle *b) {
     memset(b->low_vol[1].patch + 2, 0x90, 4);
 
     /* LodScale (0x3f73f47, 16B: mov eax, <f32>; vmovd xmm0, eax; mov [0xd796908], eax; nop): */
+    b->low_sssr.name = "low_sssr";
+    b->low_sssr.rva = LOW_SSSR_RVA;
+    b->low_sssr.len = LOW_SSSR_LEN;
+    b->low_sssr.ctx = LOW_SSSR_CTX;
+    b->low_sssr.patch[0] = 0xeb;
+    b->low_sssr.patch[1] = 0x19;
+    memset(b->low_sssr.patch + 2, 0x90, 3);
+
+    b->particle_density.name = "particle_density";
+    b->particle_density.rva = PARTICLE_DENSITY_RVA;
+    b->particle_density.len = PARTICLE_DENSITY_LEN;
+    b->particle_density.ctx = PARTICLE_DENSITY_CTX;
+    if (g_particle_density_pct > 0) {
+        static const uint8_t tail[11] = {
+            0xc5,0xf9,0x6e,0xc0,
+            0x89,0x05,0x60,0x77,0xa0,0x06,
+            0x90
+        };
+        float density_f = (float)g_particle_density_pct / 100.0f;
+        b->particle_density.patch[0] = 0xb8;
+        put32le(b->particle_density.patch + 1, float_bits(density_f));
+        memcpy(b->particle_density.patch + 5, tail, sizeof(tail));
+    }
+
     b->lod_scale.name = "lod_scale";
     b->lod_scale.rva = LOD_SCALE_RVA;
     b->lod_scale.len = LOD_SCALE_LEN;
@@ -2225,6 +2339,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int depth_of_field_alr = 0, lens_flare_alr = 0;
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     int low_water_alr = 0, low_ssao_alr = 0;
+    int low_sssr_alr = 0, particle_density_alr = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[256];
     int match;
@@ -2296,9 +2411,9 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 
     if (g_low_reflections)
         apply_optional_site(pid, base, &b->low_reflections, &low_refl_alr);
-    if (g_low_water || g_low_ssao) {
+    if (g_low_water || g_low_ssao || g_low_sssr || g_particle_density_pct) {
         if (strcmp(titleid, "PPSA38500")) {
-            logmsg("INFO", "low_water/low_ssao skipped: signatures target PPSA38500 01.002.001 only");
+            logmsg("INFO", "low_water/low_ssao/low_sssr/particle_density skipped: signatures target PPSA38500 01.002.001 only");
         } else {
             if (g_low_water && apply_exact_patch_group(pid, base, LOW_WATER_SITES,
                     sizeof(LOW_WATER_SITES) / sizeof(LOW_WATER_SITES[0]),
@@ -2308,6 +2423,11 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
                     sizeof(LOW_SSAO_SITES) / sizeof(LOW_SSAO_SITES[0]),
                     "low_ssao", &low_ssao_alr))
                 logmsg("WARN", "low_ssao not applied; exact SetSSAOQuality instruction bytes are required");
+            if (g_low_sssr && !apply_site_group(pid, base, &b->low_sssr, 1,
+                    "low_sssr", &low_sssr_alr))
+                logmsg("WARN", "low_sssr not applied; exact AppVer 01.002.001 bytes are required");
+            if (g_particle_density_pct)
+                apply_particle_density(pid, base, &b->particle_density, &particle_density_alr);
         }
     }
     if (g_low_volumetric)
@@ -2419,6 +2539,8 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (g_low_shadows < 3 || rt_shad_alr) &&
         (!g_low_reflections || low_refl_alr) &&
         (!g_low_water || low_water_alr) && (!g_low_ssao || low_ssao_alr) &&
+        (!g_low_sssr || low_sssr_alr) &&
+        (!g_particle_density_pct || particle_density_alr)
         (!g_low_volumetric || low_vol_alr) &&
         (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
         (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
@@ -2441,6 +2563,7 @@ static int need_early_freeze(void) {
     return need_fast_poll() || g_output_res != 0 ||
            g_pro_rt_half != 0 || g_pro_taa2u != 0 || g_low_shadows != 0 ||
            g_low_reflections != 0 || g_low_water != 0 || g_low_ssao != 0 ||
+           g_low_sssr != 0 || g_particle_density_pct != 0 ||
            g_low_volumetric != 0 || g_lod_scale != 0 ||
            g_low_bvh != 0 || g_motion_blur == 0 || g_fwtimer_floor_mode == 30u;
 }
