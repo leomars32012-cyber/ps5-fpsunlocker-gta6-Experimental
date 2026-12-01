@@ -200,22 +200,44 @@ int main(void) {
             0xb8,0xcd,0xcc,0x4c,0x3f,0xc5,0xf9,0x6e,
             0xc0,0x89,0x05,0xb2,0x29,0x82,0x09,0x90
         };
+        static const uint8_t lod2_80_patch[16] = {
+            0xb8,0xcd,0xcc,0x4c,0x3f,0xc5,0xf9,0x6e,
+            0xc0,0x89,0x05,0xca,0x3c,0xff,0x06,0x90
+        };
+        static const uint8_t shadow_original[6] = {
+            0x8b,0x80,0x68,0x05,0x00,0x00
+        };
         g_low_shadows = 2u;
         g_lod_scale = 80u;
         build_patches(&b);
         if (G_SOFT_SHADOW_TIER_RVA != 0x0be86d14u ||
             b.low_shadows2.rva != 0x03f74350u ||
             b.low_shadows2.len != sizeof(shadow_patch) ||
-            memcmp(b.low_shadows2.patch, shadow_patch, sizeof(shadow_patch))) {
-            fprintf(stderr, "Soft-shadow live-global/patch validation failed\\n");
+            memcmp(b.low_shadows2.patch, shadow_patch, sizeof(shadow_patch)) ||
+            b.low_shadows2_b.rva != 0x02f30370u ||
+            b.low_shadows2_b.ctx != LOW_SHADOWS2_B_CTX ||
+            memcmp(b.low_shadows2_b.ctx + CTX_OFF, shadow_original, sizeof(shadow_original)) ||
+            memcmp(b.low_shadows2_b.patch, shadow_patch, sizeof(shadow_patch)) ||
+            b.low_shadows2_c.rva != 0x04066c42u ||
+            b.low_shadows2_c.ctx != LOW_SHADOWS2_C_CTX ||
+            memcmp(b.low_shadows2_c.ctx + CTX_OFF, shadow_original, sizeof(shadow_original)) ||
+            memcmp(b.low_shadows2_c.patch, shadow_patch, sizeof(shadow_patch))) {
+            fprintf(stderr, "Soft-shadow writer-group validation failed\n");
             return 1;
         }
         if (G_LOD_SCALE_RVA != 0x0d796908u ||
             b.lod_scale.rva != 0x03f73f47u ||
             b.lod_scale.len != sizeof(lod_80_patch) ||
             float_bits((float)80u / 100.0f) != 0x3f4ccccdu ||
-            memcmp(b.lod_scale.patch, lod_80_patch, sizeof(lod_80_patch))) {
-            fprintf(stderr, "LOD scale live-global/patch validation failed\\n");
+            memcmp(b.lod_scale.patch, lod_80_patch, sizeof(lod_80_patch)) ||
+            b.lod_scale2.rva != 0x067a2c2fu ||
+            b.lod_scale2.len != sizeof(lod2_80_patch) ||
+            b.lod_scale2.ctx != LOD_SCALE2_CTX ||
+            memcmp(b.lod_scale2.ctx + CTX_OFF,
+                   (const uint8_t[]){0xc5,0xfa,0x59,0x05,0x2d,0x73,0x4d,0x03,
+                                     0xc5,0xfa,0x11,0x05,0xc9,0x3c,0xff,0x06}, 16) ||
+            memcmp(b.lod_scale2.patch, lod2_80_patch, sizeof(lod2_80_patch))) {
+            fprintf(stderr, "LOD scale writer-group validation failed\n");
             return 1;
         }
         if (!need_early_freeze()) {
@@ -227,6 +249,6 @@ int main(void) {
         g_res_pct = DEFAULT_RES_PCT;
     }
 
-    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, ParticleDensity, SoftShadows, and LodScale.");
+    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, ParticleDensity, all SoftShadow writers, and both LodScale writers.");
     return 0;
 }
