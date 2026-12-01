@@ -2476,7 +2476,7 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
 #include "fg_integration.inc"
 
 static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_open,
-                               struct patch_bundle *b) {
+                               int *frozen, struct patch_bundle *b) {
     uint64_t base = 0;
     int already1 = 0, already2 = 0, already_ts = 0, already_ts2 = 0;
     int taa2u_applied = 0, taa2u_alr = 0;
@@ -2902,7 +2902,7 @@ int main(void) {
             if (freeze_req)
                 logmsg(frozen ? "OK" : "WARN", "GTAVI pid %u %s", pid,
                        frozen ? "frozen for early boot patches" : "could not be frozen");
-            rc = patch_gtavi_session(pid, titleid, first_session && poll == 0, &patches);
+            rc = patch_gtavi_session(pid, titleid, first_session && poll == 0, &frozen, &patches);
 #ifndef HOST_TEST
             if (frozen && kill((pid_t)pid, SIGCONT))
                 logmsg("WARN", "SIGCONT to pid %u failed", pid);
