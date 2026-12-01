@@ -46,7 +46,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.22-exp1"
+#define TOOL_VERSION "1.22-exp2"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -152,7 +152,7 @@ static const uint32_t POOL_RVAS[10] = {
  *   lod_scale=50..100 : LodScale draw distance % (0 = stock, 50..100 = 0.50x..1.00x)
  *   low_bvh=1         : BvhQuality -> Tier 0 (lighter RT acceleration structure)
  *   low_water=1       : disable Water Wave FFT compute for PPSA38500 01.002.001
- *   low_ssao=1        : one-shot SSAO sample count 15 -> 7 for PPSA38500 01.002.001 */
+ *   low_ssao=1        : caps SetSSAOQuality sample count 15 -> 7 for PPSA38500 01.002.001 */
 #define DEFAULT_PRO_TAA2U       0u
 #define DEFAULT_LOW_SHADOWS     0u
 #define DEFAULT_LOW_REFLECTIONS 0u
@@ -237,12 +237,9 @@ static const uint32_t POOL_RVAS[10] = {
 #define LOW_WATER_RVA       0x03f7424au
 #define LOW_WATER_LEN       5u
 
-/* SSAO quality result global and SetSSAOQuality entry signature (runtime BSS global). */
-#define SSAO_FUNCTION_RVA   0x064e8d50u
-#define SSAO_SAMPLE_COUNT_RVA 0x0bf13ac0u
-static const uint8_t SSAO_FUNCTION_SIGNATURE[8] = {0x85,0xff,0x89,0x3d,0xf0,0x44,0x43,0x04};
-static const uint8_t SSAO_SAMPLE_STOCK[4] = {0x0f,0x00,0x00,0x00};
-static const uint8_t SSAO_SAMPLE_LOW[4] = {0x07,0x00,0x00,0x00};
+/* SetSSAOQuality computes its sample count from the immediate numerator at RVA 0x064e8d85. */
+#define LOW_SSAO_RVA         0x064e8d85u
+#define LOW_SSAO_LEN         5u
 
 /* MotionBlur (0xd30 -> 0xc62c3ec) loads: */
 #define MOTION_BLUR1_RVA    0x4067792u /* mov al, byte ptr [rax + 0x528]    (6 bytes)  */
@@ -1412,6 +1409,14 @@ static const struct exact_patch_site LOW_WATER_SITES[] = {
       {0xc4,0xe2,0x73,0xf7,0xca}, {0x31,0xc9,0x90,0x90,0x90} }
 };
 
+/* Candidate 6: SetSSAOQuality calculates samples as 15 / quality divisor.
+ * Lower the numerator to 7 in the complete five-byte MOV instruction. This
+ * keeps the setter's control flow intact and persists across every later call. */
+static const struct exact_patch_site LOW_SSAO_SITES[] = {
+    { "low_ssao_sample_cap", LOW_SSAO_RVA, LOW_SSAO_LEN,
+      {0xb8,0x0f,0x00,0x00,0x00}, {0xb8,0x07,0x00,0x00,0x00} }
+};
+
 static int apply_weather_fix(uint32_t pid, uint64_t base, int *already_active) {
     return apply_exact_patch_group(pid, base, WEATHER_FIX_SITES,
         sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]),
@@ -1430,43 +1435,6 @@ static int apply_skip_intro(uint32_t pid, uint64_t base, int *already_active) {
         "skip_intro", already_active);
 }
 
-/* Candidate 6: one-shot SSAO sample-count override. Do not patch the two-byte
- * TEST instruction with a six-byte MOV: that would split the following MOV.
- * Instead, validate the function prologue and the runtime BSS value, then set
- * the initialized sample-count global from 15 to 7 exactly once. */
-static int apply_low_ssao(uint32_t pid, uint64_t base, int *already_active) {
-    uint8_t code[sizeof(SSAO_FUNCTION_SIGNATURE)];
-    uint8_t current[sizeof(SSAO_SAMPLE_STOCK)];
-    *already_active = 0;
-    if (proc_read(pid, base + SSAO_FUNCTION_RVA, code, sizeof(code)) ||
-        memcmp(code, SSAO_FUNCTION_SIGNATURE, sizeof(code))) {
-        logmsg("WARN", "low_ssao: SetSSAOQuality signature mismatch; skipped");
-        return -1;
-    }
-    if (proc_read(pid, base + SSAO_SAMPLE_COUNT_RVA, current, sizeof(current))) {
-        logmsg("WARN", "low_ssao: sample-count global read failed");
-        return -1;
-    }
-    if (!memcmp(current, SSAO_SAMPLE_LOW, sizeof(current))) {
-        *already_active = 1;
-        logmsg("OK", "low_ssao: sample count already 7");
-        return 0;
-    }
-    if (memcmp(current, SSAO_SAMPLE_STOCK, sizeof(current))) {
-        logmsg("WARN", "low_ssao: expected sample count 15, found %02x %02x %02x %02x; skipped",
-               current[0], current[1], current[2], current[3]);
-        return -1;
-    }
-    if (proc_write(pid, base + SSAO_SAMPLE_COUNT_RVA, SSAO_SAMPLE_LOW, sizeof(SSAO_SAMPLE_LOW)) ||
-        proc_read(pid, base + SSAO_SAMPLE_COUNT_RVA, current, sizeof(current)) ||
-        memcmp(current, SSAO_SAMPLE_LOW, sizeof(current))) {
-        (void)proc_write(pid, base + SSAO_SAMPLE_COUNT_RVA, SSAO_SAMPLE_STOCK, sizeof(SSAO_SAMPLE_STOCK));
-        logmsg("WARN", "low_ssao: sample-count write/readback failed; rollback attempted");
-        return -1;
-    }
-    logmsg("OK", "low_ssao: SSAO samples 15 -> 7 (one-shot global update)");
-    return 0;
-}
 
 static void update_live_globals(uint32_t pid, uint64_t base) {
     uint32_t cur_us = 0;
@@ -2305,8 +2273,10 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
                     sizeof(LOW_WATER_SITES) / sizeof(LOW_WATER_SITES[0]),
                     "low_water", &low_water_alr))
                 logmsg("WARN", "low_water not applied; exact AppVer 01.002.001 bytes are required");
-            if (g_low_ssao && apply_low_ssao(pid, base, &low_ssao_alr))
-                logmsg("WARN", "low_ssao not applied; expected initialized SSAO sample count 15");
+            if (g_low_ssao && apply_exact_patch_group(pid, base, LOW_SSAO_SITES,
+                    sizeof(LOW_SSAO_SITES) / sizeof(LOW_SSAO_SITES[0]),
+                    "low_ssao", &low_ssao_alr))
+                logmsg("WARN", "low_ssao not applied; exact SetSSAOQuality instruction bytes are required");
         }
     }
     if (g_low_volumetric)
