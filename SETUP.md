@@ -85,6 +85,8 @@ All options below default to **`0` (stock)** and require loading the payload **b
 | **`low_reflections`** | `0` / `1` | `0` | Lowers environment reflection map resolution from `256` to `128` (4× fewer pixels). |
 | **`low_water`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Replaces the Water Wave FFT shift operation so its following store writes zero to the water FFT quality global. Exact five-byte signature required. |
 | **`low_ssao`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Changes the complete five-byte `SetSSAOQuality` numerator instruction from `15` to `7`. The setter applies the reduced sample count on every invocation, including later graphics-settings changes. Exact-byte guarded; no polling. |
+| **`low_sssr`** | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Forces the per-frame SSSR tier selection from Tier 2 to Tier 1 using the verified five-byte branch patch and 64-byte context check. |
+| **`particle_density_pct`** | `0`, or `25`–`100` | `0` | *(PPSA38500 01.002.001 only)* Sets ParticleDensity to the requested percentage (`0` = stock; `25` = `0.25f`; `100` = `1.0f`). Patches the 16-byte `ApplySettings` load/store and performs one verified live-global write at boot; no polling. |
 | **`low_volumetric`** | `0` / `1` | `0` | Lowers volumetric clouds and fog quality (raymarch + lighting) to low tier for extra GPU FPS. |
 | **`lod_scale`** | `0`, or `50`–`100` | `0` | Draw distance percentage (`0` = stock `100%`, e.g. `75` = `75%`). Reduces **both CPU and GPU** load in dense city areas. |
 | **`low_bvh`** | `0` / `1` | `0` | Lowers the ray-tracing BVH geometry tree quality to reduce **CPU and GPU** RT overhead. |
