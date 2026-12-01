@@ -34,6 +34,19 @@ static int code_cave_is_zero(const struct exact_patch_site *site) {
 }
 
 int main(void) {
+    /* fps=0 is an explicit stock mode; nonzero values retain the unlock path. */
+    g_target_fps = 0u;
+    if (!fps_stock_mode() || MIN_FPS != 0u) {
+        fprintf(stderr, "FPS stock-mode validation failed\n");
+        return 1;
+    }
+    g_target_fps = 60u;
+    if (fps_stock_mode()) {
+        fprintf(stderr, "FPS unlock-mode validation failed\n");
+        return 1;
+    }
+    g_target_fps = DEFAULT_FPS;
+
     if (sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]) != 2 ||
         !validate_group(WEATHER_FIX_SITES, 2) ||
         WEATHER_FIX_SITES[0].rva != 0x08f6a400u ||
