@@ -189,6 +189,90 @@ int main(void) {
         g_res_pct = DEFAULT_RES_PCT;
     }
 
-    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, and ParticleDensity.");
+    /* ShadowSoftShadows and LodScale also receive one-shot live-global
+     * initialization because ApplySettings can bypass their writer blocks. */
+    {
+        struct patch_bundle b;
+        static const uint8_t shadow_patch[6] = {
+            0x31,0xc0,0x90,0x90,0x90,0x90
+        };
+        static const uint8_t lod_80_patch[16] = {
+            0xb8,0xcd,0xcc,0x4c,0x3f,0xc5,0xf9,0x6e,
+            0xc0,0x89,0x05,0xb2,0x29,0x82,0x09,0x90
+        };
+        static const uint8_t lod2_80_patch[16] = {
+            0xb8,0xcd,0xcc,0x4c,0x3f,0xc5,0xf9,0x6e,
+            0xc0,0x89,0x05,0xca,0x3c,0xff,0x06,0x90
+        };
+        static const uint8_t lod3_80_code[23] = {
+            0xc5,0xf8,0x11,0x0d,0x00,0xc1,0x82,0x04,
+            0xc7,0x05,0xf6,0xc0,0x82,0x04,0xcd,0xcc,0x4c,0x3f,
+            0xe9,0xbd,0xc8,0x97,0xfa
+        };
+        static const uint8_t lod3_hook[8] = {
+            0xe9,0x2f,0x37,0x68,0x05,0x90,0x90,0x90
+        };
+        static const uint8_t lod3_hook_original[8] = {
+            0xc5,0xf8,0x11,0x0d,0x34,0xf8,0xea,0x09
+        };
+        static const uint8_t shadow_original[6] = {
+            0x8b,0x80,0x68,0x05,0x00,0x00
+        };
+        g_low_shadows = 2u;
+        g_lod_scale = 80u;
+        build_patches(&b);
+        if (G_SOFT_SHADOW_TIER_RVA != 0x0be86d14u ||
+            b.low_shadows2.rva != 0x03f74350u ||
+            b.low_shadows2.len != sizeof(shadow_patch) ||
+            memcmp(b.low_shadows2.patch, shadow_patch, sizeof(shadow_patch)) ||
+            b.low_shadows2_b.rva != 0x02f30370u ||
+            b.low_shadows2_b.ctx != LOW_SHADOWS2_B_CTX ||
+            memcmp(b.low_shadows2_b.ctx + CTX_OFF, shadow_original, sizeof(shadow_original)) ||
+            memcmp(b.low_shadows2_b.patch, shadow_patch, sizeof(shadow_patch)) ||
+            b.low_shadows2_c.rva != 0x04066c42u ||
+            b.low_shadows2_c.ctx != LOW_SHADOWS2_C_CTX ||
+            memcmp(b.low_shadows2_c.ctx + CTX_OFF, shadow_original, sizeof(shadow_original)) ||
+            memcmp(b.low_shadows2_c.patch, shadow_patch, sizeof(shadow_patch))) {
+            fprintf(stderr, "Soft-shadow writer-group validation failed\n");
+            return 1;
+        }
+        if (G_LOD_SCALE_RVA != 0x0d796908u ||
+            b.lod_scale.rva != 0x03f73f47u ||
+            b.lod_scale.len != sizeof(lod_80_patch) ||
+            float_bits((float)80u / 100.0f) != 0x3f4ccccdu ||
+            memcmp(b.lod_scale.patch, lod_80_patch, sizeof(lod_80_patch)) ||
+            b.lod_scale2.rva != 0x067a2c2fu ||
+            b.lod_scale2.len != sizeof(lod2_80_patch) ||
+            b.lod_scale2.ctx != LOD_SCALE2_CTX ||
+            memcmp(b.lod_scale2.ctx + CTX_OFF,
+                   (const uint8_t[]){0xc5,0xfa,0x59,0x05,0x2d,0x73,0x4d,0x03,
+                                     0xc5,0xfa,0x11,0x05,0xc9,0x3c,0xff,0x06}, 16) ||
+            memcmp(b.lod_scale2.patch, lod2_80_patch, sizeof(lod2_80_patch)) ||
+            LOD_SCALE3_CODE_RVA != 0x08f6a800u ||
+            b.lod_scale3_code.rva != LOD_SCALE3_CODE_RVA ||
+            b.lod_scale3_code.len != sizeof(lod3_80_code) ||
+            b.lod_scale3_code.ctx != LOD_SCALE3_CODE_CTX ||
+            memcmp(b.lod_scale3_code.ctx, (const uint8_t[64]){0}, 64) ||
+            memcmp(b.lod_scale3_code.patch, lod3_80_code, sizeof(lod3_80_code)) ||
+            LOD_SCALE3_HOOK_RVA != 0x038e70ccu ||
+            b.lod_scale3_hook.rva != LOD_SCALE3_HOOK_RVA ||
+            b.lod_scale3_hook.len != sizeof(lod3_hook) ||
+            b.lod_scale3_hook.ctx != LOD_SCALE3_HOOK_CTX ||
+            memcmp(b.lod_scale3_hook.ctx + CTX_OFF,
+                   lod3_hook_original, sizeof(lod3_hook_original)) ||
+            memcmp(b.lod_scale3_hook.patch, lod3_hook, sizeof(lod3_hook))) {
+            fprintf(stderr, "LOD scale writer-group validation failed\n");
+            return 1;
+        }
+        if (!need_early_freeze()) {
+            fprintf(stderr, "low_shadows/lod_scale must request early freeze\\n");
+            return 1;
+        }
+        g_low_shadows = DEFAULT_LOW_SHADOWS;
+        g_lod_scale = DEFAULT_LOD_SCALE;
+        g_res_pct = DEFAULT_RES_PCT;
+    }
+
+    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, ParticleDensity, all SoftShadow writers, and all LodScale writers/initializer.");
     return 0;
 }
