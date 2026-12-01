@@ -10,6 +10,7 @@ On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` 
 
 ```ini
 fps=60
+fwtimer_floor_mode=0
 res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
@@ -28,6 +29,8 @@ low_shadows=0
 low_reflections=0
 low_water=0
 low_ssao=0
+low_sssr=0
+particle_density_pct=0
 low_volumetric=0
 lod_scale=0
 low_bvh=0
