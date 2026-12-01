@@ -20,14 +20,14 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Usage
 
-1. Load `GTAVI UnlockFPS_v1.22-exp2.elf` through your Payload Manager (PLDMGR / `elfldr`).
+1. Load `GTAVI UnlockFPS_v1.22-exp3.elf` through your Payload Manager (PLDMGR / `elfldr`).
 2. A PS5 notification will appear confirming the payload is ready and waiting for GTAVI (`PPSA01547` / `PPSA29660` / `PPSA38500`) to launch *(up to 10 minutes in one-shot mode, or indefinitely when `daemon=1`)*.
 3. Start GTAVI *(load the payload **before** starting the game so `TAA2U` / `PSSR` scaling and optional buffer/RT settings apply before render targets are allocated)*.
 4. Once detected, the payload verifies the target code in memory, applies the patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
 
 ## Configuration
 
-The v1.22-exp2 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
+The v1.22-exp3 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
 
 ### Option groups at a glance
 
@@ -78,7 +78,7 @@ Edit over FTP without rebuilding (out-of-range values are logged and fall back t
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| **`fps`** | `30`–`120` | `60` | Target framerate cap. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap and fwTimer behavior untouched; nonzero values set the target framerate cap. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Experimental independent SITE1 immediate override to `120` (`B8 78 00 00 00 90`). It is not equivalent to `refresh_hz=120`, does not force HDMI 120 Hz, and is not a complete 120 FPS unlock. Keep off unless specifically testing this site. |
@@ -134,7 +134,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 
 * Watches running `eboot.bin` processes strictly for `PPSA01547`, `PPSA29660`, and `PPSA38500` without touching memory of system apps or other titles.
 * Resolves the game's ASLR base address and verifies **64 bytes of surrounding context** at every patch site before writing (see [`src/gtavi-unlockfps.c`](src/gtavi-unlockfps.c) for exact RVAs).
-* **FPS Unlock & Delta-Time Speed Fix:** Patches both target FPS writer sites and lowers `fwTimer`'s minimum delta-time floor from `1/30s` to `1/3000s` (`0x39aec33e`) so gameplay runs at exact 1.0× speed at any framerate above 30 FPS.
+* **FPS Unlock & Delta-Time Speed Fix:** When `fps` is nonzero, patches both target FPS writer sites and lowers `fwTimer`'s minimum delta-time floor from `1/30s` to `1/3000s` (`0x39aec33e`) so gameplay runs at exact 1.0× speed at any framerate above 30 FPS.
 * **TAA2U & PSSR Render Resolution Scale:** Patches `TAA2U::Update()` (base PS5) and `PSSR::GetRenderDimensions()` (PS5 Pro). The selected internal width and height are aligned to multiples of four to avoid reflection-buffer edge artefacts at certain `res_pct` values.
 * **Weather fix (`weather_fix=1`):** Uses ZiZc3's story-aware Weather fix v3.3 for `PPSA38500` AppVer `01.002.001`. It installs a 506-byte routine and one hook after preflighting both original-byte signatures; writes are read back and touched sites are rolled back if installation fails.
 * **Startup / camera patches (`skip_intro`, `first_person`):** Optional ZiZc3 patches for `PPSA38500` AppVer `01.002.001`. `skip_intro=1` skips the Rockstar logo movie; `first_person=1` enables R3 + D-pad Right to toggle first/third person on foot. Both default to `0` and use exact-byte preflight, readback, and rollback.
