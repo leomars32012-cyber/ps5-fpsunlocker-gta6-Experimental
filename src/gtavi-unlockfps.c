@@ -281,6 +281,8 @@ static const uint32_t POOL_RVAS[10] = {
 #define G_MIN_FRAME_SEC_RVA       0xabab49cu /* float: fwTimer min dt   */
 #define G_TARGET_FRAME_SEC_RVA    0xabab4a0u /* float: fwTimer floor dt */
 #define G_MOTION_BLUR_RVA         0xc62c3ecu /* uint8_t: live MotionBlur global */
+#define G_SOFT_SHADOW_TIER_RVA    0x0be86d14u /* uint32_t: ShadowSoftShadows filter tier */
+#define G_LOD_SCALE_RVA           0x0d796908u /* float32: live LodScale */
 
 #define CTX_OFF 32u
 
@@ -1676,14 +1678,17 @@ static int apply_site_group(uint32_t pid, uint64_t base,
     return 1;
 }
 
-static void apply_optional_site(uint32_t pid, uint64_t base,
-                                const struct patch_site *s, int *already) {
+static int apply_optional_site(uint32_t pid, uint64_t base,
+                               const struct patch_site *s, int *already) {
     if (verify_site(pid, base, s) == 1) {
-        if (apply_site(pid, base, s, already))
+        if (apply_site(pid, base, s, already)) {
             logmsg("WARN", "%s write failed", s->name);
-    } else {
-        logmsg("WARN", "%s context mismatch", s->name);
+            return 0;
+        }
+        return 1;
     }
+    logmsg("WARN", "%s context mismatch", s->name);
+    return 0;
 }
 
 static void apply_particle_density(uint32_t pid, uint64_t base,
@@ -1707,6 +1712,20 @@ static void apply_particle_density(uint32_t pid, uint64_t base,
     }
     logmsg("OK", "particle_density live global set to %u%% (one-shot)", g_particle_density_pct);
     *already_active = site_already;
+}
+
+static int write_live_global_u32(uint32_t pid, uint64_t base, uint32_t rva,
+                                  uint32_t value, const char *name) {
+    uint8_t bytes[4], verify[4];
+
+    put32le(bytes, value);
+    if (proc_write(pid, base + rva, bytes, sizeof(bytes)) ||
+        proc_read(pid, base + rva, verify, sizeof(verify)) ||
+        memcmp(verify, bytes, sizeof(bytes))) {
+        logmsg("WARN", "%s live global write/readback failed", name);
+        return 0;
+    }
+    return 1;
 }
 
 static void format_opt_flags(char *buf, size_t sz) {
@@ -1754,10 +1773,6 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", LowBVH");
     if (g_low_volumetric)
         len += (size_t)snprintf(buf + len, sz - len, ", LowVol");
-    if (g_low_water)
-        len += (size_t)snprintf(buf + len, sz - len, ", LowWater");
-    if (g_low_ssao)
-        len += (size_t)snprintf(buf + len, sz - len, ", LowSSAO");
     if (g_base_highres)
         len += (size_t)snprintf(buf + len, sz - len, ", BaseHR");
 }
@@ -2408,8 +2423,12 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 
     if (g_low_shadows >= 1)
         apply_optional_site(pid, base, &b->low_shadows, &low_shad_alr);
-    if (g_low_shadows >= 2)
-        apply_optional_site(pid, base, &b->low_shadows2, &low_shad2_alr);
+    if (g_low_shadows >= 2) {
+        if (apply_optional_site(pid, base, &b->low_shadows2, &low_shad2_alr) &&
+            write_live_global_u32(pid, base, G_SOFT_SHADOW_TIER_RVA, 2u,
+                                  "soft_shadow_tier"))
+            logmsg("OK", "soft_shadow_tier live global set to 2 (one-shot)");
+    }
     if (g_low_shadows >= 3)
         apply_site_group(pid, base, b->rt_shadows, 2, "rt_shadows", &rt_shad_alr);
 
@@ -2436,8 +2455,14 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     }
     if (g_low_volumetric)
         apply_site_group(pid, base, b->low_vol, 2, "low_volumetric", &low_vol_alr);
-    if (g_lod_scale > 0)
-        apply_optional_site(pid, base, &b->lod_scale, &lod_alr);
+    if (g_lod_scale > 0) {
+        float lod_f = (float)g_lod_scale / 100.0f;
+        if (apply_optional_site(pid, base, &b->lod_scale, &lod_alr) &&
+            write_live_global_u32(pid, base, G_LOD_SCALE_RVA,
+                                  float_bits(lod_f), "lod_scale"))
+            logmsg("OK", "lod_scale live global set to %u%% (%.2f, one-shot)",
+                   g_lod_scale, (double)lod_f);
+    }
     if (g_low_bvh)
         apply_optional_site(pid, base, &b->low_bvh, &low_bvh_alr);
     if (!g_motion_blur)
