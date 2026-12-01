@@ -20,14 +20,14 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 
 ## Usage
 
-1. Load `GTAVI UnlockFPS_v1.22-exp1.elf` through your Payload Manager (PLDMGR / `elfldr`).
+1. Load `GTAVI UnlockFPS_v1.22-exp2.elf` through your Payload Manager (PLDMGR / `elfldr`).
 2. A PS5 notification will appear confirming the payload is ready and waiting for GTAVI (`PPSA01547` / `PPSA29660` / `PPSA38500`) to launch *(up to 10 minutes in one-shot mode, or indefinitely when `daemon=1`)*.
 3. Start GTAVI *(load the payload **before** starting the game so `TAA2U` / `PSSR` scaling and optional buffer/RT settings apply before render targets are allocated)*.
 4. Once detected, the payload verifies the target code in memory, applies the patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
 
 ## Configuration
 
-The v1.22-exp1 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
+The v1.22-exp2 payload includes the following configurable controls. **Included does not mean enabled:** each setting is read from `/data/gtavi-unlockfps/fps.txt`; the defaults below preserve stock behavior for optional graphics tweaks.
 
 ### Option groups at a glance
 
@@ -44,7 +44,7 @@ The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`
 
 **Version guards matter:** `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. Each group preflights its exact original bytes, verifies writes, and rolls back touched sites if a later write/readback fails. A mismatch causes the relevant group to be skipped; a setting is not a promise that a patch applies to another title or game build.
 
-See **[SETUP.md](SETUP.md)** for the complete v1.22-exp1 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
+See **[SETUP.md](SETUP.md)** for the complete v1.22-exp2 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
 
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 
@@ -150,7 +150,7 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 chmod +x build.sh
 ./build.sh
 ```
-The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.22-exp1.elf`.
+The compiled `.elf` is written to `src/GTAVI UnlockFPS_v1.22-exp2.elf`.
 
 ### Local `ps5-payload-sdk`
 ```sh
