@@ -1442,7 +1442,7 @@ static int apply_skip_intro(uint32_t pid, uint64_t base, int *already_active) {
 
 static void update_live_globals(uint32_t pid, uint64_t base) {
     uint32_t cur_us = 0;
-    uint32_t want_us = 1000000u / g_target_fps;
+    uint32_t want_us;
     uint8_t auto_lock = 0xffu;
     uint8_t buf[4];
     uint8_t floor_buf[4];
@@ -1462,6 +1462,7 @@ static void update_live_globals(uint32_t pid, uint64_t base) {
     }
 
     /* Unlock mode: apply fwTimer floor and live frame-time target. */
+    want_us = 1000000u / g_target_fps;
     put32le(floor_buf, 0x39aec33eu);
     if (!proc_write(pid, base + G_MIN_FRAME_SEC_RVA, floor_buf, 4) &&
         !proc_write(pid, base + G_TARGET_FRAME_SEC_RVA, floor_buf, 4)) {
