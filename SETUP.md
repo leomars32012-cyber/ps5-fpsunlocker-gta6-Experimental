@@ -42,7 +42,8 @@ daemon=0
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap and fwTimer behavior untouched; nonzero values set the target framerate cap. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap; nonzero values set the target framerate cap. fwTimer is controlled separately by `fwtimer_floor_mode`. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
+| **`fwtimer_floor_mode`** | `0` / `30` | `0` | Independent of `fps`: `0` keeps the established `1/3000 s` timestep path; `30` applies the experimental `1/30 s` (`33.333 ms`) fwTimer floor for testing 30 Hz frame pacing. It can be combined with `fps=0`. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |

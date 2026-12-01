@@ -46,7 +46,7 @@
 #include <ps5/mdbg.h>
 #endif
 
-#define TOOL_VERSION "1.22-exp3"
+#define TOOL_VERSION "1.22-exp4"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -61,6 +61,7 @@ static const char *const WANT_TITLE_IDS[] = {
 #define DEFAULT_FPS         60u
 #define MIN_FPS             0u
 #define MAX_FPS             120u
+#define DEFAULT_FWTIMER_FLOOR_MODE 0u
 
 /* Internal TAA2U (PS5) / PSSR (PS5 Pro) render resolution % of output.
  * 0 = stock (untouched), 25..100 = custom percent (default 50 = 1080p on 4K; <50 experimental). */
@@ -547,8 +548,15 @@ static FILE *g_log;
 static struct timespec g_t0;
 static uint32_t g_target_fps = DEFAULT_FPS;
 
-/* fps=0 preserves the game's native FPS cap and fwTimer behavior. */
+/* fps=0 preserves only the game's native FPS cap; fwTimer is independent. */
 static int fps_stock_mode(void) { return g_target_fps == 0u; }
+static uint32_t g_fwtimer_floor_mode = DEFAULT_FWTIMER_FLOOR_MODE;
+static uint32_t fwtimer_floor_bits(void) {
+    return g_fwtimer_floor_mode == 30u ? 0x3d088889u : 0x39aec33eu;
+}
+static uint32_t fwtimer_timestep_divisor(void) {
+    return g_fwtimer_floor_mode == 30u ? 30u : 3000u;
+}
 static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
 static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
@@ -676,6 +684,7 @@ static void load_settings(void) {
     int saw_low_water = 0;
     int saw_low_ssao = 0;
     int saw_base_highres = 0;
+    int saw_fwtimer_floor_mode = 0;
     FILE *f;
 
     g_pro_highres = DEFAULT_PRO_HIGHRES;
@@ -703,13 +712,15 @@ static void load_settings(void) {
     g_low_water = DEFAULT_LOW_WATER;
     g_low_ssao = DEFAULT_LOW_SSAO;
     g_base_highres = DEFAULT_BASE_HIGHRES;
+    g_fwtimer_floor_mode = DEFAULT_FWTIMER_FLOOR_MODE;
 
     f = fopen(CONF_PATH, "r");
     if (!f) {
         f = fopen(CONF_PATH, "w");
         if (f) {
             fprintf(f, "# GTAVI Unlock FPS runtime patcher settings\n"
-                       "# fps: 0 = stock (leave native FPS cap and fwTimer untouched); 30..120 = target FPS cap.\n"
+                       "# fps: 0 = stock native FPS cap; 30..120 = target FPS cap (independent of fwTimer).\n"
+                       "# fwtimer_floor_mode: 0 = established 1/3000s mode; 30 = experimental 1/30s (33.333 ms) timestep floor.\n"
                        "#   On 60 Hz output: 30 = 30 FPS, 31..120 = up to 60 FPS.\n"
                        "#   With forced 120 Hz + refresh_hz=120: 30, 40, 60, or 120 FPS hardware locks.\n"
                        "# res_pct: internal TAA2U (PS5) / PSSR (PS5 Pro) resolution %% of output:\n"
@@ -738,6 +749,7 @@ static void load_settings(void) {
                        "# low_ssao: 0 = stock (default), 1 = lower SSAO sample count 15 -> 7 for PPSA38500 01.002.001\n"
                        "# base_highres: 0 = off, 1 = dynamic Base PS5 heap expansion selected by res_pct (experimental)\n"
                        "fps=%u\n"
+                       "fwtimer_floor_mode=%u\n"
                        "res_pct=%u\n"
                        "refresh_hz=%u\n"
                        "site1_swapchain_cadence_120=%u\n"
@@ -762,7 +774,7 @@ static void load_settings(void) {
                        "low_water=%u\n"
                        "low_ssao=%u\n"
                        "base_highres=%u\n",
-                       DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
+                       DEFAULT_FPS, DEFAULT_FWTIMER_FLOOR_MODE, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
                        DEFAULT_SKIP_INTRO, DEFAULT_FIRST_PERSON,
                        DEFAULT_NO_VIGNETTE, DEFAULT_NO_DEPTH_OF_FIELD, DEFAULT_NO_LENS_FLARE,
@@ -788,6 +800,10 @@ static void load_settings(void) {
             } else {
                 logmsg("WARN", "ignoring fps=%d (must be 0 or 30..%u)", v, MAX_FPS);
             }
+        } else if (!strncmp(line, "fwtimer_floor_mode", 18)) {
+            saw_fwtimer_floor_mode = 1;
+            if (v == 0 || v == 30) g_fwtimer_floor_mode = (uint32_t)v;
+            else logmsg("WARN", "ignoring fwtimer_floor_mode=%d (must be 0 or 30)", v);
         } else if (!strncmp(line, "res_pct", 7)) {
             saw_res_pct = 1;
             if (v == 0 || (v >= (int)MIN_RES_PCT && v <= (int)MAX_RES_PCT)) {
@@ -925,7 +941,7 @@ static void load_settings(void) {
         !saw_pro_highres || !saw_close_fix || !saw_pro_taa2u || !saw_low_shadows ||
         !saw_motion_blur || !saw_low_reflections ||
         !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh ||
-        !saw_low_water || !saw_low_ssao || !saw_base_highres) {
+        !saw_low_water || !saw_low_ssao || !saw_base_highres || !saw_fwtimer_floor_mode) {
         f = fopen(CONF_PATH, "a");
         if (f) {
             if (!saw_pro_highres) {
@@ -1054,6 +1070,11 @@ static void load_settings(void) {
                 fprintf(f, "# base_highres: 0 = off (default), 1 = base PS5 heap expansion for higher res_pct (experimental)\n"
                            "base_highres=%u\n", DEFAULT_BASE_HIGHRES);
                 logmsg("INFO", "appended default base_highres=%u to %s", DEFAULT_BASE_HIGHRES, CONF_PATH);
+            }
+            if (!saw_fwtimer_floor_mode) {
+                fprintf(f, "# fwtimer_floor_mode: 0 = established 1/3000s mode; 30 = experimental 1/30s (33.333 ms) timestep floor\n"
+                           "fwtimer_floor_mode=%u\n", DEFAULT_FWTIMER_FLOOR_MODE);
+                logmsg("INFO", "appended default fwtimer_floor_mode=%u to %s", DEFAULT_FWTIMER_FLOOR_MODE, CONF_PATH);
             }
             fclose(f);
         }
@@ -1456,21 +1477,21 @@ static void update_live_globals(uint32_t pid, uint64_t base) {
             logmsg("WARN", "could not update live MotionBlur global (non-fatal)");
     }
 
-    if (fps_stock_mode()) {
-        logmsg("INFO", "fps=0: preserving stock FPS cap, fwTimer code, and live frame-time globals");
-        return;
-    }
-
-    /* Unlock mode: apply fwTimer floor and live frame-time target. */
-    want_us = 1000000u / g_target_fps;
-    put32le(floor_buf, 0x39aec33eu);
+    /* fwTimer timestep floor is controlled independently from the FPS cap. */
+    put32le(floor_buf, fwtimer_floor_bits());
     if (!proc_write(pid, base + G_MIN_FRAME_SEC_RVA, floor_buf, 4) &&
         !proc_write(pid, base + G_TARGET_FRAME_SEC_RVA, floor_buf, 4)) {
-        logmsg("OK", "updated fwTimer min/target frame floor to 1/3000s (1.0x speed)");
+        logmsg("OK", "updated fwTimer min/target frame floor to %s",
+               g_fwtimer_floor_mode == 30u ? "1/30s (33.333 ms) experimental cadence" : "1/3000s (1.0x speed)");
     } else {
         logmsg("WARN", "could not update fwTimer floor globals");
     }
 
+    if (fps_stock_mode()) {
+        logmsg("INFO", "fps=0: native FPS cap retained; fwTimer floor mode %u applied independently", g_fwtimer_floor_mode);
+        return;
+    }
+    want_us = 1000000u / g_target_fps;
     if (proc_read(pid, base + G_TARGET_FRAMETIME_US_RVA, buf, 4))
         return;
     cur_us = (uint32_t)buf[0] | ((uint32_t)buf[1] << 8) |
@@ -1761,7 +1782,7 @@ static void build_patches(struct patch_bundle *b) {
     b->timestep.len = TIMESTEP_LEN;
     b->timestep.ctx = TIMESTEP_CTX;
     b->timestep.patch[0] = 0xb8;
-    put32le(b->timestep.patch + 1, 3000u);
+    put32le(b->timestep.patch + 1, fwtimer_timestep_divisor());
     b->timestep.patch[5] = 0x90;
 
     b->timestep2.name = "fwtimer_floor2";
@@ -2337,7 +2358,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         return EXIT_WRITE_FAIL;
     }
     if (fps_stock_mode())
-        logmsg("INFO", "fps=0: skipping both FPS-cap writers and fwTimer unlock patches");
+        logmsg("INFO", "fps=0: skipping FPS-cap writers; fwTimer mode %u remains independent", g_fwtimer_floor_mode);
 
     if (g_site1_swapchain_cadence_120) {
         if (verify_site(pid, base, &b->site1_swapchain_cadence_120) != 1) {
@@ -2348,7 +2369,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
-    if (!fps_stock_mode()) {
+    {
         if (verify_site(pid, base, &b->timestep) == 1) {
             if (apply_site(pid, base, &b->timestep, &already_ts))
                 logmsg("WARN", "fwTimer floor code patch failed; relying on RAM write");
@@ -2421,7 +2442,7 @@ static int need_early_freeze(void) {
            g_pro_rt_half != 0 || g_pro_taa2u != 0 || g_low_shadows != 0 ||
            g_low_reflections != 0 || g_low_water != 0 || g_low_ssao != 0 ||
            g_low_volumetric != 0 || g_lod_scale != 0 ||
-           g_low_bvh != 0 || g_motion_blur == 0;
+           g_low_bvh != 0 || g_motion_blur == 0 || g_fwtimer_floor_mode == 30u;
 }
 
 int main(void) {
@@ -2446,8 +2467,8 @@ int main(void) {
     }
     log_open();
     load_settings();
-    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, skip_intro=%u, first_person=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix, g_skip_intro, g_first_person,
+    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, fwtimer_floor_mode=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, skip_intro=%u, first_person=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+           TOOL_VERSION, g_target_fps, g_fwtimer_floor_mode, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix, g_skip_intro, g_first_person,
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);

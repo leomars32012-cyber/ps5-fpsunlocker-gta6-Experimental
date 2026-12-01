@@ -117,9 +117,16 @@ pro_highres=1
 
 ---
 
-## Stock FPS Mode
+## Independent FPS Cap and fwTimer Mode
 
-Set `fps=0` to leave the game's native FPS cap and `fwTimer` behavior untouched. In this mode, the payload skips both FPS-cap writer patches, both fwTimer code patches, and the live frame-time / timer-floor writes. Other independently enabled settings (such as resolution and optional visual/performance patches) continue to work. The default remains `fps=60`.
+`fps` controls only the game's FPS cap. Set `fps=0` to retain the native FPS cap. The separate `fwtimer_floor_mode` controls the fwTimer timestep:
+
+```ini
+fps=0
+fwtimer_floor_mode=30
+```
+
+This combination keeps the native FPS cap while applying the experimental `1/30 s` (`33.333 ms`) fwTimer floor. `fwtimer_floor_mode=0` retains the established `1/3000 s` path. The two settings can be selected independently; `fps=0` no longer disables the fwTimer patches or live timer-global writes.
 
 ## Approximate FPS Benchmarks
 

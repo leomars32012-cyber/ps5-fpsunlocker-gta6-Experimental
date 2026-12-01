@@ -45,6 +45,22 @@ int main(void) {
         fprintf(stderr, "FPS unlock-mode validation failed\n");
         return 1;
     }
+    g_target_fps = 0u;
+    g_fwtimer_floor_mode = 30u;
+    if (!fps_stock_mode() || fwtimer_floor_bits() != 0x3d088889u || fwtimer_timestep_divisor() != 30u) {
+        fprintf(stderr, "Independent 30 Hz fwTimer mode with native FPS cap validation failed\n");
+        return 1;
+    }
+    g_target_fps = 60u;
+    if (fps_stock_mode() || fwtimer_floor_bits() != 0x3d088889u || fwtimer_timestep_divisor() != 30u) {
+        fprintf(stderr, "Independent 30 Hz fwTimer mode with custom FPS cap validation failed\n");
+        return 1;
+    }
+    g_fwtimer_floor_mode = 0u;
+    if (fwtimer_floor_bits() != 0x39aec33eu || fwtimer_timestep_divisor() != 3000u) {
+        fprintf(stderr, "Default fwTimer mode regression validation failed\n");
+        return 1;
+    }
     g_target_fps = DEFAULT_FPS;
 
     if (sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]) != 2 ||
