@@ -155,7 +155,7 @@ int main(void) {
         if (b.low_sssr.rva != 0x063344a2u || b.low_sssr.len != 5u ||
             b.low_sssr.ctx != LOW_SSSR_CTX ||
             memcmp(b.low_sssr.patch, sssr_patch, sizeof(sssr_patch))) {
-            fprintf(stderr, "SSSR Tier 1 patch builder validation failed\\n");
+            fprintf(stderr, "SSSR Tier 1 patch builder validation failed\n");
             return 1;
         }
         if (b.particle_density.rva != 0x03f73f91u ||
@@ -163,25 +163,25 @@ int main(void) {
             b.particle_density.ctx != PARTICLE_DENSITY_CTX ||
             G_PARTICLE_DENSITY_RVA != 0x0a97b700u ||
             memcmp(b.particle_density.patch, density_25_patch, sizeof(density_25_patch))) {
-            fprintf(stderr, "ParticleDensity 25%% patch builder validation failed\\n");
+            fprintf(stderr, "ParticleDensity 25%% patch builder validation failed\n");
             return 1;
         }
         g_particle_density_pct = 100u;
         build_patches(&b);
         if (memcmp(b.particle_density.patch, density_100_patch, sizeof(density_100_patch))) {
-            fprintf(stderr, "ParticleDensity 100%% patch builder validation failed\\n");
+            fprintf(stderr, "ParticleDensity 100%% patch builder validation failed\n");
             return 1;
         }
         g_low_sssr = 1u;
         g_particle_density_pct = 0u;
         if (!need_early_freeze()) {
-            fprintf(stderr, "low_sssr must request early freeze\\n");
+            fprintf(stderr, "low_sssr must request early freeze\n");
             return 1;
         }
         g_low_sssr = 0u;
         g_particle_density_pct = 25u;
         if (!need_early_freeze()) {
-            fprintf(stderr, "particle_density_pct must request early freeze\\n");
+            fprintf(stderr, "particle_density_pct must request early freeze\n");
             return 1;
         }
         g_low_sssr = DEFAULT_LOW_SSSR;
