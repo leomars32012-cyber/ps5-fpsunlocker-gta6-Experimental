@@ -157,7 +157,7 @@ All options below default to **stock behavior** and can be combined with the pre
 | `low_shadows` | `0`–`3` | `0` | `1` selects the 1280 shadow-map tier; `2` additionally forces the faster soft-shadow filter; `3` also disables dynamic and LOD ray-traced shadows. Level 3 retains ocean water and global illumination. |
 | `low_reflections` | `0` / `1` | `0` | Reduces the environment reflection-map resolution from 256 to 128. |
 | `low_water` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Replaces the five-byte Water Wave FFT shift instruction with `xor ecx,ecx` + NOPs; the following store writes zero to the water FFT quality global. Exact-byte guarded. |
-| `low_ssao` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* One-shot guarded update of the SSAO sample-count global from `15` to `7`. It validates the `SetSSAOQuality` signature and refuses any value other than stock `15` or already-patched `7`; no per-frame polling or unsafe code overwrite. |
+| `low_ssao` | `0` / `1` | `0` | *(PPSA38500 01.002.001 only)* Exact-byte guarded patch changes the complete `SetSSAOQuality` numerator instruction from `15` to `7`. The setter then computes a maximum of 7 samples on every call, so later graphics-setting reapplications retain the cap; no polling. |
 | `low_volumetric` | `0` / `1` | `0` | Lowers both volumetric raymarch and volumetric lighting quality to tier 0. This is separate from `low_reflections`. |
 | `lod_scale` | `0`, or `50`–`100` | `0` | Sets draw distance to the requested percentage (`0` = stock). Lower values can reduce CPU and GPU load in dense scenes; values below 50 are rejected. |
 | `low_bvh` | `0` / `1` | `0` | Lowers ray-tracing BVH geometry-tree quality to reduce CPU and GPU RT overhead. |
@@ -165,7 +165,7 @@ All options below default to **stock behavior** and can be combined with the pre
 | `base_highres` | `0` / `1` | `0` | *(Base PS5)* Dynamically expands the transient render heap and heap #2 based on `res_pct`: the smaller expansion is used at or below 75%; the larger expansion is used above 75%. The added memory is taken from the shared main pool. |
 | `pro_highres` | `0` / `1` | `0` | *(PS5 Pro)* Expands the render heap for higher internal resolutions; requires early payload loading and 4K output. |
 
-**Candidate mapping:** The fwTimer delta-time floor is already part of the core FPS-unlock path; no duplicate setting was added. The soft-shadow filter uses `low_shadows=2`, environment reflection maps use `low_reflections=1`, and point/spot RT shadow reductions use `low_shadows=3`. The new candidates are `low_water=1` and `low_ssao=1`.
+**Candidate mapping:** The fwTimer delta-time floor is already part of the core FPS-unlock path; no duplicate setting was added. The soft-shadow filter uses `low_shadows=2`, environment reflection maps use `low_reflections=1`, and point/spot RT shadow reductions use `low_shadows=3`. The new candidates are `low_water=1` and `low_ssao=1` (setter-level SSAO sample cap).
 
 **Memory caution:** These are experimental low-level changes. The heap options reduce the shared main pool to make room for render resources. Do not assume a higher resolution is stable solely because the payload reports that a heap patch was applied; validate game startup and sustained gameplay on the target console. No test in this guide requires running diagnostic commands on the console.
 
