@@ -117,6 +117,10 @@ pro_highres=1
 
 ---
 
+## Stock FPS Mode
+
+Set `fps=0` to leave the game's native FPS cap and `fwTimer` behavior untouched. In this mode, the payload skips both FPS-cap writer patches, both fwTimer code patches, and the live frame-time / timer-floor writes. Other independently enabled settings (such as resolution and optional visual/performance patches) continue to work. The default remains `fps=60`.
+
 ## Approximate FPS Benchmarks
 
 These are approximate community-reported ranges, not guaranteed results. FPS varies significantly by location, scene complexity, game version, and console cooling:
