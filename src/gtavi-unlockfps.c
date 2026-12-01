@@ -218,6 +218,8 @@ static const uint32_t POOL_RVAS[10] = {
 #define LOW_SHADOWS_RVA     0x3f74417u /* mov eax, dword ptr [rbx + 0xc64]  (6 bytes)  */
 #define LOW_SHADOWS_LEN     6u
 #define LOW_SHADOWS2_RVA    0x3f74350u /* mov eax, dword ptr [rax + 0x568]  (6 bytes)  */
+#define LOW_SHADOWS2_B_RVA  0x02f30370u /* secondary ShadowSoftShadows writer B */
+#define LOW_SHADOWS2_C_RVA  0x04066c42u /* secondary ShadowSoftShadows writer C */
 #define LOW_SHADOWS2_LEN    6u
 #define RT_DYN_SHADOWS_RVA  0x41bc678u /* mov cl, byte ptr [rax + 0x54d]    (6 bytes)  */
 #define RT_LOD_SHADOWS_RVA  0x2f2e07du /* mov cl, byte ptr [rbx + 0x13c]    (6 bytes)  */
@@ -234,6 +236,7 @@ static const uint32_t POOL_RVAS[10] = {
 
 /* LodScale (0xce8 -> 0xd796908) 16-byte load+store in ApplySettings: */
 #define LOD_SCALE_RVA       0x3f73f47u /* vmovss xmm0, [rbx+0xce8] + store  (16 bytes) */
+#define LOD_SCALE2_RVA      0x067a2c2fu /* secondary LodScale writer (16 bytes) */
 #define LOD_SCALE_LEN       16u
 
 /* ParticleDensity (0xd20) load+store in ApplySettings; global is written once at boot. */
@@ -475,6 +478,23 @@ static const uint8_t LOW_SHADOWS2_CTX[64] = {
     0x95,0xc1,0x83,0xc1,0x0b,0x83,0xf8,0x01,0xb8,0x07,0x00,0x00,0x00,0x0f,0x45,0xc1
 };
 
+
+/* Secondary ShadowSoftShadows writers (sites at +32, len 6). Both store to
+ * the same 0x0be86d14 global as LOW_SHADOWS2_RVA. Contexts are from the
+ * verified PPSA38500 01.002.001 EBOOT. */
+static const uint8_t LOW_SHADOWS2_B_CTX[64] = {
+    0x8b,0x05,0xba,0xf1,0x83,0x0b,0x48,0x8b,0x40,0x08,0x48,0x8b,0x08,0x48,0x8b,0x49,
+    0x50,0x4c,0x39,0xe1,0x0f,0x85,0xf5,0x03,0x00,0x00,0x48,0x05,0x08,0x08,0x00,0x00,
+    0x8b,0x80,0x68,0x05,0x00,0x00,0x85,0xc0,0x7e,0x18,0x31,0xc9,0x83,0xf8,0x02,0x0f,
+    0x95,0xc1,0x83,0xc1,0x0b,0x83,0xf8,0x01,0xb8,0x07,0x00,0x00,0x00,0x0f,0x45,0xc1
+};
+static const uint8_t LOW_SHADOWS2_C_CTX[64] = {
+    0xc7,0x05,0xe4,0x00,0xe2,0x07,0x00,0x00,0xe8,0x3f,0x48,0x8b,0x41,0x08,0x48,0x8b,
+    0x08,0x48,0x8b,0x49,0x50,0x48,0x39,0xd1,0x75,0x67,0x48,0x05,0x08,0x08,0x00,0x00,
+    0x8b,0x80,0x68,0x05,0x00,0x00,0x85,0xc0,0x7e,0x5e,0x31,0xc9,0x83,0xf8,0x02,0x0f,
+    0x95,0xc1,0x83,0xc1,0x0b,0x83,0xf8,0x01,0xb8,0x07,0x00,0x00,0x00,0x0f,0x45,0xc1
+};
+
 /* 64-byte contexts for RtDynamicShadows (0x41bc678) & RtLODLightShadows (0x2f2e07d): */
 static const uint8_t RT_DYN_SHADOWS_CTX[64] = {
     0xc5,0x75,0x06,0x48,0x8d,0x15,0x4e,0xf0,0xb6,0xfd,0x48,0x8b,0x40,0x08,0x48,0x8b,
@@ -511,6 +531,15 @@ static const uint8_t LOD_SCALE_CTX[64] = {
     0x35,0x80,0xe3,0xf5,0x07,0x39,0xc8,0x74,0x07,0xc6,0x05,0x79,0x09,0xf1,0x07,0x01,
     0xc5,0xfa,0x10,0x83,0xe8,0x0c,0x00,0x00,0xc5,0xfa,0x11,0x05,0xb1,0x29,0x82,0x09,
     0xe8,0xd4,0xf3,0x43,0x02,0x8b,0xbb,0x84,0x0c,0x00,0x00,0x8b,0xb3,0x3c,0x0d,0x00
+};
+
+
+/* Secondary LodScale writer (site at +32, len 16); stores to 0x0d796908. */
+static const uint8_t LOD_SCALE2_CTX[64] = {
+    0x01,0xd0,0xc1,0xe8,0x02,0x8d,0x14,0xc5,0x00,0x00,0x00,0x00,0x29,0xd0,0x8d,0x44,
+    0x06,0x03,0x89,0x05,0xe1,0xe8,0x9c,0x05,0x0f,0xb6,0x04,0x08,0xc5,0xe2,0x2a,0xc0,
+    0xc5,0xfa,0x59,0x05,0x2d,0x73,0x4d,0x03,0xc5,0xfa,0x11,0x05,0xc9,0x3c,0xff,0x06,
+    0xc5,0xfa,0x10,0x05,0xfd,0xc5,0x9c,0x05,0x48,0x8d,0x05,0x22,0x44,0x70,0x03,0xc6
 };
 
 /* 64-byte context for BvhQuality (0xcbc -> 0xa919914): */
@@ -1617,10 +1646,13 @@ struct patch_bundle {
     struct patch_site pro_taa2u;
     struct patch_site low_shadows;
     struct patch_site low_shadows2;
+    struct patch_site low_shadows2_b;
+    struct patch_site low_shadows2_c;
     struct patch_site rt_shadows[2];
     struct patch_site low_reflections;
     struct patch_site low_vol[2];
     struct patch_site lod_scale;
+    struct patch_site lod_scale2;
     struct patch_site low_sssr;
     struct patch_site particle_density;
     struct patch_site low_bvh;
@@ -2047,6 +2079,18 @@ static void build_patches(struct patch_bundle *b) {
     b->low_shadows2.patch[1] = 0xc0;
     memset(b->low_shadows2.patch + 2, 0x90, 4);
 
+    b->low_shadows2_b.name = "low_shadows2_b";
+    b->low_shadows2_b.rva = LOW_SHADOWS2_B_RVA;
+    b->low_shadows2_b.len = LOW_SHADOWS2_LEN;
+    b->low_shadows2_b.ctx = LOW_SHADOWS2_B_CTX;
+    memcpy(b->low_shadows2_b.patch, b->low_shadows2.patch, LOW_SHADOWS2_LEN);
+
+    b->low_shadows2_c.name = "low_shadows2_c";
+    b->low_shadows2_c.rva = LOW_SHADOWS2_C_RVA;
+    b->low_shadows2_c.len = LOW_SHADOWS2_LEN;
+    b->low_shadows2_c.ctx = LOW_SHADOWS2_C_CTX;
+    memcpy(b->low_shadows2_c.patch, b->low_shadows2.patch, LOW_SHADOWS2_LEN);
+
     /* Disable RT Shadows for low_shadows>=3 (RtDynamicShadows 0x41bc678 & RtLODLightShadows 0x2f2e07d):
      * Uses mov cl, 0; nop*4 (b1 00 90*4) so CPU flags (used by je at 0x2f2e088) stay untouched. */
     b->rt_shadows[0].name = "rt_dyn_shadows";
@@ -2132,6 +2176,21 @@ static void build_patches(struct patch_bundle *b) {
         b->lod_scale.patch[0] = 0xb8;
         put32le(b->lod_scale.patch + 1, float_bits(lod_f));
         memcpy(b->lod_scale.patch + 5, tail, sizeof(tail));
+
+        b->lod_scale2.name = "lod_scale2";
+        b->lod_scale2.rva = LOD_SCALE2_RVA;
+        b->lod_scale2.len = LOD_SCALE_LEN;
+        b->lod_scale2.ctx = LOD_SCALE2_CTX;
+        {
+            static const uint8_t lod2_tail[11] = {
+                0xc5,0xf9,0x6e,0xc0,
+                0x89,0x05,0xca,0x3c,0xff,0x06,
+                0x90
+            };
+            b->lod_scale2.patch[0] = 0xb8;
+            put32le(b->lod_scale2.patch + 1, float_bits(lod_f));
+            memcpy(b->lod_scale2.patch + 5, lod2_tail, sizeof(lod2_tail));
+        }
     }
 
     /* BvhQuality -> Tier 0 (0x3f7444f, 6B: mov eax, [rbx+0xcbc] -> xor eax, eax; nop*4): */
@@ -2424,10 +2483,18 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     if (g_low_shadows >= 1)
         apply_optional_site(pid, base, &b->low_shadows, &low_shad_alr);
     if (g_low_shadows >= 2) {
-        if (apply_optional_site(pid, base, &b->low_shadows2, &low_shad2_alr) &&
-            write_live_global_u32(pid, base, G_SOFT_SHADOW_TIER_RVA, 2u,
-                                  "soft_shadow_tier"))
-            logmsg("OK", "soft_shadow_tier live global set to 2 (one-shot)");
+        struct patch_site shadow_sites[3];
+        shadow_sites[0] = b->low_shadows2;
+        shadow_sites[1] = b->low_shadows2_b;
+        shadow_sites[2] = b->low_shadows2_c;
+        if (apply_site_group(pid, base, shadow_sites, 3,
+                             "low_shadows_soft_filter", &low_shad2_alr)) {
+            if (write_live_global_u32(pid, base, G_SOFT_SHADOW_TIER_RVA, 2u,
+                                      "soft_shadow_tier"))
+                logmsg("OK", "soft_shadow_tier live global set to 2 (one-shot)");
+        } else {
+            logmsg("WARN", "soft_shadow_tier live global not initialized: writer patch group incomplete");
+        }
     }
     if (g_low_shadows >= 3)
         apply_site_group(pid, base, b->rt_shadows, 2, "rt_shadows", &rt_shad_alr);
@@ -2456,12 +2523,18 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     if (g_low_volumetric)
         apply_site_group(pid, base, b->low_vol, 2, "low_volumetric", &low_vol_alr);
     if (g_lod_scale > 0) {
+        struct patch_site lod_sites[2];
         float lod_f = (float)g_lod_scale / 100.0f;
-        if (apply_optional_site(pid, base, &b->lod_scale, &lod_alr) &&
-            write_live_global_u32(pid, base, G_LOD_SCALE_RVA,
-                                  float_bits(lod_f), "lod_scale"))
-            logmsg("OK", "lod_scale live global set to %u%% (%.2f, one-shot)",
-                   g_lod_scale, (double)lod_f);
+        lod_sites[0] = b->lod_scale;
+        lod_sites[1] = b->lod_scale2;
+        if (apply_site_group(pid, base, lod_sites, 2, "lod_scale_writers", &lod_alr)) {
+            if (write_live_global_u32(pid, base, G_LOD_SCALE_RVA,
+                                      float_bits(lod_f), "lod_scale"))
+                logmsg("OK", "lod_scale live global set to %u%% (%.2f, one-shot)",
+                       g_lod_scale, (double)lod_f);
+        } else {
+            logmsg("WARN", "lod_scale live global not initialized: writer patch group incomplete");
+        }
     }
     if (g_low_bvh)
         apply_optional_site(pid, base, &b->low_bvh, &low_bvh_alr);
