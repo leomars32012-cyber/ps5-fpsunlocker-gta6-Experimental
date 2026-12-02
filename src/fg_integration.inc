@@ -245,6 +245,15 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         unfreezed = 0;
     }
 
+    /* Establish the fail-safe state before any recovery path can return fatal. */
+    if (!*frozen) {
+        if (kill((pid_t)pid, SIGSTOP) != 0) {
+            logmsg("WARN", "fg_rt: GTAVI could not be frozen before NativeFG preflight");
+            return 0;
+        }
+        *frozen = 1;
+    }
+
     if (kernel_dynlib_handle((pid_t)pid, "libkernel.sprx", &kern_h) == 0 && kern_h != 0) {
         syms.fn_alloc_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelAllocateDirectMemory");
         syms.fn_map_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelMapDirectMemory");
