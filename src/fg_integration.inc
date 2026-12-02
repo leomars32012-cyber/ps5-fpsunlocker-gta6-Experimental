@@ -195,11 +195,13 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     uint8_t cur_cave[FG_RT_CAVE_CAPACITY];
     uint32_t vo_h = 0, kern_h = 0;
     uint64_t cave_va = base + FG_RT_CAVE_RVA;
-    uint64_t hook_reg = cave_va + FG_ENTRY_REG_BUFS2;
-    uint64_t hook_flip = cave_va + FG_ENTRY_SUBMIT_FLIP;
-    uint64_t cur_reg = 0;
-    unsigned tries, k, agc_hooked = 0;
-    int unfreezed = 0, sym_st, cave_st, ctx_st, hook_st, all_already;
+    unsigned tries, k;
+    int unfreezed = 0, sym_st, cave_st, ctx_st, all_already = 1;
+    int tx_st;
+    size_t hook_fail = 0, rollback_failures = 0;
+    uint64_t cur_taa = 0, cur_pssr = 0;
+    struct fg_hook_plan hook_plan[11] = {{0}};
+    struct fg_hook_proc_io hook_io = { pid, base };
     uint8_t cur_ctx[sizeof(zero_ctx)];
 
     _Static_assert(sizeof(FG_RUNTIME_BLOB) <= FG_RT_CAVE_CAPACITY,
@@ -242,9 +244,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
             syms.fn_submit_flip = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutSubmitFlip");
             syms.fn_get_flip_st = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutGetFlipStatus");
             syms.fn_set_flip_rate = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, vo_h, "sceVideoOutSetFlipRate");
-            if (syms.fn_reg_bufs2 && syms.fn_submit_flip &&
-                !proc_read(pid, base + VO_REG_BUFS2_GOT_RVA, (uint8_t *)&cur_reg, 8) &&
-                cur_reg != 0)
+            if (syms.fn_reg_bufs2 && syms.fn_submit_flip)
                 break;
         }
         if (*frozen) {
@@ -261,8 +261,14 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         logmsg("WARN", "fg_rt: libSceVideoOut symbols not ready");
         return 0;
     }
-    if (unfreezed && kill((pid_t)pid, SIGSTOP) == 0)
+    if (unfreezed) {
+        if (kill((pid_t)pid, SIGSTOP) != 0) {
+            logmsg("WARN", "fg_rt: could not refreeze GTAVI after VideoOut symbol wait");
+            return 0;
+        }
         *frozen = 1;
+        unfreezed = 0;
+    }
 
     if (kernel_dynlib_handle((pid_t)pid, "libkernel.sprx", &kern_h) == 0 && kern_h != 0) {
         syms.fn_alloc_dmem = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelAllocateDirectMemory");
@@ -276,6 +282,38 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
             logmsg("WARN", "fg_rt: could not read AGC GOT[%u] at RVA=0x%08x",
                    k, AGC_GOT_RVAS[k]);
         }
+    }
+
+    /* Both upscaler vtables must be ready before the transaction begins.
+     * Briefly resume only while waiting, then freeze again for the full commit. */
+    for (tries = 0; tries < FG_RT_REL_TRIES; tries++) {
+        if (kill((pid_t)pid, 0) != 0)
+            return 0;
+        if (!proc_read(pid, base + TAA2U_EXEC_VTABLE_RVA, (uint8_t *)&cur_taa, 8u) &&
+            !proc_read(pid, base + PSSR_EXEC_VTABLE_RVA, (uint8_t *)&cur_pssr, 8u) &&
+            cur_taa != 0u && cur_pssr != 0u)
+            break;
+        if (*frozen) {
+            if (kill((pid_t)pid, SIGCONT) != 0) {
+                logmsg("WARN", "fg_rt: could not resume GTAVI while waiting for upscaler vtables");
+                return 0;
+            }
+            *frozen = 0;
+            unfreezed = 1;
+        }
+        usleep(FG_RT_REL_USEC);
+    }
+    if (!cur_taa || !cur_pssr) {
+        logmsg("WARN", "fg_rt: upscaler vtables did not become readable; no hook pointers changed");
+        return 0;
+    }
+    if (unfreezed) {
+        if (kill((pid_t)pid, SIGSTOP) != 0) {
+            logmsg("WARN", "fg_rt: could not refreeze GTAVI before transactional hook commit");
+            return 0;
+        }
+        *frozen = 1;
+        unfreezed = 0;
     }
     {
 #include "fg_shader_blob.h"
@@ -372,91 +410,59 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
            (unsigned long long)(cave_va + FG_RT_CAVE_CAPACITY),
            (unsigned)sizeof(blob), (unsigned)FG_RT_CAVE_CAPACITY);
 
-    hook_st = hook_pointer_slot(pid, base, VO_REG_BUFS2_GOT_RVA,
-                                syms.fn_reg_bufs2, hook_reg, "VideoOut RegisterBuffers2 GOT");
-    if (!hook_st)
-        return 0;
-    if (hook_st != 1) all_already = 0;
-
-    hook_st = hook_pointer_slot(pid, base, VO_SUBMIT_FLIP_GOT_RVA,
-                                syms.fn_submit_flip, hook_flip, "VideoOut SubmitFlip GOT");
-    if (!hook_st)
-        return 0;
-    if (hook_st != 1) all_already = 0;
-
     if (!syms.fn_set_flip_rate) {
-        logmsg("WARN", "fg_rt: sceVideoOutSetFlipRate symbol unavailable; NativeFG hooks incomplete");
+        logmsg("WARN", "fg_rt: sceVideoOutSetFlipRate symbol unavailable; preflight rejected before any hook write");
         return 0;
     }
-    hook_st = hook_pointer_slot(pid, base, VO_SET_FLIP_RATE_GOT_RVA,
-                                syms.fn_set_flip_rate,
-                                cave_va + FG_ENTRY_SET_FLIP_RATE,
-                                "VideoOut SetFlipRate GOT");
-    if (!hook_st)
-        return 0;
-    if (hook_st != 1) all_already = 0;
-
     for (k = 0; k < 6; k++) {
-        uint64_t hook_a = cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u);
-        char name[48];
         if (!syms.fn_agc[k]) {
-            logmsg("WARN", "fg_rt: AGC GOT site RVA=0x%08x has no resolved target",
-                   AGC_GOT_RVAS[k]);
-            continue;
-        }
-        (void)snprintf(name, sizeof(name), "AGC driver GOT[%u]", k);
-        hook_st = hook_pointer_slot(pid, base, AGC_GOT_RVAS[k],
-                                    syms.fn_agc[k], hook_a, name);
-        if (hook_st) {
-            agc_hooked++;
-            if (hook_st != 1) all_already = 0;
+            logmsg("WARN", "fg_rt: AGC GOT[%u] target unavailable; preflight rejected before any hook write", k);
+            return 0;
         }
     }
-    logmsg(agc_hooked == 6u ? "OK" : "WARN",
-           "fg_rt: AGC driver GOT hooks verified %u/6", agc_hooked);
-    if (agc_hooked != 6u)
-        return 0;
 
+    hook_plan[0] = (struct fg_hook_plan){ VO_REG_BUFS2_GOT_RVA, syms.fn_reg_bufs2,
+        cave_va + FG_ENTRY_REG_BUFS2, "VideoOut RegisterBuffers2", 0, 0 };
+    hook_plan[1] = (struct fg_hook_plan){ VO_SUBMIT_FLIP_GOT_RVA, syms.fn_submit_flip,
+        cave_va + FG_ENTRY_SUBMIT_FLIP, "VideoOut SubmitFlip", 0, 0 };
+    hook_plan[2] = (struct fg_hook_plan){ VO_SET_FLIP_RATE_GOT_RVA, syms.fn_set_flip_rate,
+        cave_va + FG_ENTRY_SET_FLIP_RATE, "VideoOut SetFlipRate", 0, 0 };
+    for (k = 0; k < 6; k++) {
+        hook_plan[3u + k] = (struct fg_hook_plan){ AGC_GOT_RVAS[k], syms.fn_agc[k],
+            cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u), "AGC driver", 0, 0 };
+    }
+    hook_plan[9] = (struct fg_hook_plan){ TAA2U_EXEC_VTABLE_RVA, base + TAA2U_EXEC_RVA,
+        cave_va + FG_ENTRY_TAA2U_EXEC, "TAA2U::Execute", 0, 0 };
+    hook_plan[10] = (struct fg_hook_plan){ PSSR_EXEC_VTABLE_RVA, base + PSSR_EXEC_RVA,
+        cave_va + FG_ENTRY_PSSR_EXEC, "PSSR::Execute", 0, 0 };
+
+    tx_st = fg_hook_transaction(hook_plan, 11u, fg_hook_proc_read,
+                                fg_hook_proc_write, &hook_io,
+                                &hook_fail, &rollback_failures);
+    if (tx_st != 1) {
+        if (tx_st < 0) {
+            logmsg("ERROR", "fg_rt: transactional hook commit failed at %s (index %u); rollback verification FAILED for %u slot(s); do not continue this game session",
+                   hook_fail < 11u ? hook_plan[hook_fail].name : "unknown",
+                   (unsigned)hook_fail, (unsigned)rollback_failures);
+        } else {
+            logmsg("WARN", "fg_rt: transactional hook commit failed at %s (index %u); all changed/previously-installed hook pointers restored and verified",
+                   hook_fail < 11u ? hook_plan[hook_fail].name : "unknown",
+                   (unsigned)hook_fail);
+        }
+        return 0;
+    }
+
+    for (k = 0; k < 11; k++) {
+        if (!hook_plan[k].was_hooked)
+            all_already = 0;
+        logmsg("OK", "fg_rt: transaction verified %s RVA=0x%08x state=%s",
+               hook_plan[k].name, hook_plan[k].rva,
+               hook_plan[k].was_hooked ? "already installed" : "newly installed");
+    }
     if (all_already && already)
         *already = 1;
-    logmsg("OK", "fg_rt: VideoOut 3/3 and AGC 6/6 hook sites passed write/readback verification");
+    logmsg("OK", "fg_rt: transactional hook commit complete; VideoOut 3/3, AGC 6/6, upscalers 2/2");
     return 1;
-}
-
-static int hook_fg_rt_upscalers(uint32_t pid, uint64_t base) {
-    uint64_t cave_va = base + FG_RT_CAVE_RVA;
-    uint64_t hook_taa = cave_va + FG_ENTRY_TAA2U_EXEC;
-    uint64_t hook_pssr = cave_va + FG_ENTRY_PSSR_EXEC;
-    uint64_t cur_taa = 0, cur_pssr = 0;
-    unsigned t;
-    int taa_st, pssr_st;
-
-    for (t = 0; t < FG_RT_REL_TRIES; t++) {
-        if (kill((pid_t)pid, 0) != 0)
-            return 0;
-        if (!proc_read(pid, base + TAA2U_EXEC_VTABLE_RVA, (uint8_t *)&cur_taa, 8) &&
-            !proc_read(pid, base + PSSR_EXEC_VTABLE_RVA, (uint8_t *)&cur_pssr, 8) &&
-            cur_taa != 0 && cur_pssr != 0)
-            break;
-        usleep(FG_RT_REL_USEC);
-    }
-    if (!cur_taa || !cur_pssr) {
-        logmsg("WARN", "fg_rt: upscaler vtables did not become readable");
-        return 0;
-    }
-
-    taa_st = hook_pointer_slot(pid, base, TAA2U_EXEC_VTABLE_RVA,
-                               base + TAA2U_EXEC_RVA, hook_taa, "TAA2U::Execute vtable");
-    pssr_st = hook_pointer_slot(pid, base, PSSR_EXEC_VTABLE_RVA,
-                                base + PSSR_EXEC_RVA, hook_pssr, "PSSR::Execute vtable");
-    if (!taa_st || !pssr_st) {
-        logmsg("WARN", "fg_rt: upscaler hook verification incomplete (TAA2U=%d PSSR=%d)",
-               taa_st, pssr_st);
-        return 0;
-    }
-    logmsg("OK", "fg_rt: upscaler hook sites verified TAA2U RVA=0x%08x PSSR RVA=0x%08x",
-           TAA2U_EXEC_VTABLE_RVA, PSSR_EXEC_VTABLE_RVA);
-    return (taa_st == 1 && pssr_st == 1) ? 1 : 2;
 }
 
 static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
