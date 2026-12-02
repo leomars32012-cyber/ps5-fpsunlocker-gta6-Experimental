@@ -49,7 +49,7 @@ struct fg_rt_syms {
     uint64_t fn_pth_create;    /* +0x90: scePthreadCreate */
     uint64_t fn_usleep;        /* +0x98: sceKernelUsleep */
     char     thr_name[8];      /* +0xa0: "fg_pace\0" */
-    uint32_t shader_size;      /* +0xa8: PS5 Oberon gfx1013 shader size (<= 768) */
+    uint32_t shader_size;      /* +0xa8: PS5 Oberon gfx1013 shader size (<= 1024) */
     uint32_t reserved;         /* +0xac */
     uint8_t  shader_code[1024]; /* +0xb0..+0x4af: PS5 Oberon gfx1013 ISA binary */
 };
