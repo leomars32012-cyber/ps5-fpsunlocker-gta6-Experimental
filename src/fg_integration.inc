@@ -98,6 +98,12 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     uint32_t out_h = (g_output_res == 1440u) ? 1440u : ((g_output_res == 1080u) ? 1080u : 2160u);
 
     g_fg_cave_rva = 0u;
+    if (FG_RT_CTX_RVA < NEW_ARRAY_RVA ||
+        (uint64_t)FG_RT_CTX_RVA + sizeof(zero_ctx) > NEW_ARRAY_END_RVA ||
+        (uint64_t)NEW_ARRAY_RVA + (uint64_t)g_heap_pages * 8u > FG_RT_CTX_RVA) {
+        logmsg("WARN", "fg_rt: relocated upstream context overlaps the active heap-page array");
+        return 0;
+    }
     memset(&syms, 0, sizeof(syms));
     syms.magic = FG_CTX_MAGIC;
     syms.flags = 15u; /* bit0: buf2, bit1: dma, bit2: pace, bit3: RDNA2 CS blend */
