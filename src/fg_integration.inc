@@ -206,7 +206,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     if (!*frozen) {
         if (kill((pid_t)pid, SIGSTOP) != 0) {
             logmsg("WARN", "fg_rt: GTAVI could not be frozen at NativeFG entry");
-            return prior_syms_valid ? -1 : 0;
+            return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
         }
         *frozen = 1;
     }
