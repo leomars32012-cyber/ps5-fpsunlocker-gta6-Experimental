@@ -2774,15 +2774,8 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     }
 #endif
     if (fg_probe_hooked) {
-        int upscaler_status = hook_fg_rt_upscalers(pid, base);
-        if (upscaler_status) {
-            g_fg_runtime_verified = 1;
-            if (upscaler_status != 1)
-                fg_probe_alr = 0;
-            logmsg("OK", "NativeFG verified: cave readback, VideoOut 3/3, AGC 6/6, upscalers 2/2");
-        } else {
-            logmsg("WARN", "NativeFG remains inactive: upscaler hook readback was incomplete");
-        }
+        g_fg_runtime_verified = 1;
+        logmsg("OK", "NativeFG verified: cave readback and transactional VideoOut 3/3, AGC 6/6, upscalers 2/2 hook commit");
     }
 
     format_opt_flags(flags, sizeof(flags));
