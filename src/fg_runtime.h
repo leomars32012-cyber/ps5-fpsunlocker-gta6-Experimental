@@ -20,7 +20,7 @@
 /* Fixed RVAs in eboot.bin (RELRO padding + .bss): */
 #define FG_RT_SYMS_RVA         0x0a3eda40u
 #define FG_RT_CTX_RVA          0x0db60000u
-#define FG_RT_POOL_RESERVE     0x02000000ull /* upstream single 32 MB generated surface */
+#define FG_RT_POOL_RESERVE     0x04000000ull /* fork's 64 MB pool safety margin for upstream single surface */
 
 #define FG_CTX_MAGIC           0x47465647u /* 'GVFG' */
 
