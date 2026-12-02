@@ -2358,9 +2358,9 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
     memcpy(&heap_now, q, 8);
     if (heap_now) {
-        logmsg("WARN", "render heap already created (%llu pages): too late to enlarge it",
+        logmsg("WARN", "render heap already created (%llu pages): too late to verify the combined heap/main-pool reservation",
                (unsigned long long)heap_now);
-        return heap_now >= g_heap_pages;
+        return 0;
     }
     if (proc_read(pid, base + HEAP_PAGES_RVA, cur, 9) || memcmp(cur, heap_stock, 9)) {
         logmsg("WARN", "heap size site does not match the supported build");
@@ -2459,9 +2459,9 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
     memcpy(&heap_now, q, 8);
     if (heap_now) {
-        logmsg("WARN", "base_highres: render heap already created (%llu pages): too late",
+        logmsg("WARN", "base_highres: render heap already created (%llu pages): too late to verify the combined heap/main-pool reservation",
                (unsigned long long)heap_now);
-        return heap_now >= target_pages;
+        return 0;
     }
     if (proc_read(pid, base + HEAP_PAGES_RVA, cur, 9) || memcmp(cur, heap_stock, 9)) {
         logmsg("WARN", "base_highres: heap size site does not match the supported build");
