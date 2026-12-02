@@ -2438,7 +2438,7 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
     logmsg("OK", "render heap %u -> %u MB, main pool %llu -> %llu MB (fg_rt reserve=%u MB, final=%llu MB)",
            HEAP_PAGES_STOCK / 16u, g_heap_pages / 16u,
            (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20),
-           g_fg_probe ? 32u : 0u, (unsigned long long)(pool_new >> 20));
+           g_fg_probe ? (unsigned)(FG_RT_POOL_RESERVE >> 20) : 0u, (unsigned long long)(pool_new >> 20));
     return 1;
 }
 
