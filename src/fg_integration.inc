@@ -150,6 +150,19 @@ static int fg_hook_proc_write(void *opaque, uint32_t rva, uint64_t value) {
 #endif
 
 #ifndef HOST_TEST
+static int fg_rt_abort_stopped(uint32_t pid, int *frozen) {
+    if (!frozen || !*frozen) {
+        if (kill((pid_t)pid, SIGSTOP) == 0) {
+            if (frozen) *frozen = 1;
+        } else {
+            logmsg("ERROR", "fg_rt: could not stop GTAVI while recovering a prior NativeFG hook state");
+        }
+    }
+    return -1;
+}
+#endif
+
+#ifndef HOST_TEST
 static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size_t len) {
     size_t i;
     int all_zero = 1, all_cc = 1;
@@ -183,10 +196,25 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
                    "fg_rt runtime blob exceeds verified executable-text cave");
     if (already)
         *already = 0;
+    /* Freeze and identify our saved table before any early return. If a
+     * previous build left hooks installed, do not resume on a later failure. */
+    if (!*frozen) {
+        if (kill((pid_t)pid, SIGSTOP) != 0) {
+            logmsg("WARN", "fg_rt: GTAVI could not be frozen at NativeFG entry");
+            return 0;
+        }
+        *frozen = 1;
+    }
+    memset(&prior_syms, 0, sizeof(prior_syms));
+    if (!proc_read(pid, base + FG_RT_SYMS_RVA, (uint8_t *)&prior_syms,
+                   (uint32_t)sizeof(prior_syms)) &&
+        prior_syms.magic == FG_CTX_MAGIC && prior_syms.base == base)
+        prior_syms_valid = 1;
+
     if (!fg_rt_blob_fits(sizeof(FG_RUNTIME_BLOB))) {
         logmsg("WARN", "fg_rt: runtime blob %u B exceeds cave capacity %u B",
                (unsigned)sizeof(FG_RUNTIME_BLOB), (unsigned)FG_RT_CAVE_CAPACITY);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     logmsg("INFO", "fg_rt: selected .text cave RVA=[0x%08x,0x%08x) VA=[0x%llx,0x%llx), capacity=%u B blob=%u B",
            FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA,
@@ -196,12 +224,12 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     if (FG_RT_CTX_RVA < NEW_ARRAY_RVA ||
         (uint64_t)FG_RT_CTX_RVA + sizeof(zero_ctx) > NEW_ARRAY_END_RVA) {
         logmsg("WARN", "fg_rt: relocated context is outside the fork's reserved heap region");
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     if (g_heap_pages > HEAP_PAGES_ARRAY &&
         (uint64_t)NEW_ARRAY_RVA + (uint64_t)g_heap_pages * 8u > FG_RT_CTX_RVA) {
         logmsg("WARN", "fg_rt: heap page array would overlap the relocated frame-generation context");
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
 
     memset(&zero_ctx, 0, sizeof(zero_ctx));
@@ -228,18 +256,18 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
             unfreezed = 1;
         }
         if (kill((pid_t)pid, 0) != 0)
-            return 0;
+            return prior_syms_valid ? -1 : 0;
         usleep(FG_RT_SYM_USEC);
     }
 
     if (!syms.fn_reg_bufs2 || !syms.fn_submit_flip) {
         logmsg("WARN", "fg_rt: libSceVideoOut symbols not ready");
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     if (unfreezed) {
         if (kill((pid_t)pid, SIGSTOP) != 0) {
             logmsg("WARN", "fg_rt: could not refreeze GTAVI after VideoOut symbol wait");
-            return 0;
+            return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
         }
         *frozen = 1;
         unfreezed = 0;
@@ -260,13 +288,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         syms.fn_dmem_size = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetDirectMemorySize");
         syms.fn_proc_time_us = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetProcessTime");
     }
-    /* If a previous build left some AGC slots redirected, recover the
-     * original targets from our own previously-written immutable syms table. */
-    memset(&prior_syms, 0, sizeof(prior_syms));
-    if (!proc_read(pid, base + FG_RT_SYMS_RVA, (uint8_t *)&prior_syms,
-                   (uint32_t)sizeof(prior_syms)) &&
-        prior_syms.magic == FG_CTX_MAGIC && prior_syms.base == base)
-        prior_syms_valid = 1;
+    /* prior_syms was captured before symbol resolution for fail-closed recovery. */
     for (k = 0; k < 6; k++) {
         uint64_t got = 0;
         uint64_t our_hook = cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u);
@@ -308,7 +330,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         if (*frozen) {
             if (kill((pid_t)pid, SIGCONT) != 0) {
                 logmsg("WARN", "fg_rt: could not resume GTAVI while waiting for upscaler vtables");
-                return 0;
+                return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
             }
             *frozen = 0;
             unfreezed = 1;
@@ -317,12 +339,12 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     }
     if (!cur_taa || !cur_pssr) {
         logmsg("WARN", "fg_rt: upscaler vtables did not become readable; no hook pointers changed");
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     if (unfreezed) {
         if (kill((pid_t)pid, SIGSTOP) != 0) {
             logmsg("WARN", "fg_rt: could not refreeze GTAVI before transactional hook commit");
-            return 0;
+            return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
         }
         *frozen = 1;
         unfreezed = 0;
@@ -332,7 +354,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     if (!*frozen) {
         if (kill((pid_t)pid, SIGSTOP) != 0) {
             logmsg("WARN", "fg_rt: GTAVI could not be frozen; transactional hook commit skipped");
-            return 0;
+            return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
         }
         *frozen = 1;
     }
@@ -359,24 +381,24 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
 
     if (proc_read(pid, base + FG_RT_SYMS_RVA, cur_syms, (uint32_t)sizeof(cur_syms))) {
         logmsg("WARN", "fg_rt: could not read RELRO padding at 0x%x", FG_RT_SYMS_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     sym_st = prior_syms_valid
         ? (memcmp(cur_syms, &syms, sizeof(syms)) == 0 ? 1 : 0)
         : region_clean_or_matches(cur_syms, (const uint8_t *)&syms, sizeof(syms));
     if (sym_st < 0) {
         logmsg("WARN", "fg_rt: RELRO padding at 0x%x is not clean", FG_RT_SYMS_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
 
     if (proc_read(pid, base + FG_RT_CTX_RVA, cur_ctx, (uint32_t)sizeof(cur_ctx))) {
         logmsg("WARN", "fg_rt: could not read fork-relocated context at 0x%x", FG_RT_CTX_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     ctx_st = region_clean_or_matches(cur_ctx, (const uint8_t *)&zero_ctx, sizeof(zero_ctx));
     if (ctx_st < 0) {
         logmsg("WARN", "fg_rt: fork-relocated context at 0x%x is not clean", FG_RT_CTX_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
 
     memcpy(blob, FG_RUNTIME_BLOB, sizeof(blob));
@@ -384,13 +406,13 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     if (proc_read(pid, cave_va, cur_cave, (uint32_t)sizeof(cur_cave))) {
         logmsg("WARN", "fg_rt: could not read complete .text cave RVA=[0x%08x,0x%08x)",
                FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     cave_st = fg_rt_cave_status(cur_cave, blob, sizeof(blob));
     if (cave_st < 0) {
         logmsg("WARN", "fg_rt: cave preflight failed; non-padding bytes found in RVA=[0x%08x,0x%08x)",
                FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     logmsg("INFO", "fg_rt: cave preflight RVA=[0x%08x,0x%08x) bytes=%u state=%s",
            FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA, (unsigned)FG_RT_CAVE_CAPACITY,
@@ -435,7 +457,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
 
     if (!syms.fn_set_flip_rate) {
         logmsg("WARN", "fg_rt: sceVideoOutSetFlipRate symbol unavailable; preflight rejected before any hook write");
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     }
     for (k = 0; k < 6; k++) {
         if (!syms.fn_agc[k]) {
