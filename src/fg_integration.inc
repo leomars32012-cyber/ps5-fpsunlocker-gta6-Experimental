@@ -76,28 +76,39 @@ static int fg_hook_transaction(struct fg_hook_plan *plan, size_t count,
                                fg_hook_read_cb read_cb, fg_hook_write_cb write_cb,
                                void *opaque, size_t *failed_index,
                                size_t *rollback_failures) __attribute__((unused)) {
-    size_t i;
+    size_t i, rb = 0;
     uint64_t current = 0, readback = 0;
+    int preflight_failed = 0, preflight_uncertain = 0;
     if (!plan || !count || !read_cb || !write_cb)
         return 0;
     if (failed_index) *failed_index = count;
     if (rollback_failures) *rollback_failures = 0u;
 
-    /* Full preflight: no hook pointer is changed until every slot is known. */
+    /* Full preflight: inspect every slot before changing any pointer. Continue
+     * after mismatches so hooks later in the plan can also be recovered. */
     for (i = 0; i < count; i++) {
         plan[i].was_hooked = 0;
         plan[i].needs_restore = 0;
         if (read_cb(opaque, plan[i].rva, &current) != 0) {
-            if (failed_index) *failed_index = i;
-            goto rollback;
+            if (!preflight_failed && failed_index) *failed_index = i;
+            preflight_failed = 1;
+            preflight_uncertain = 1;
+            continue;
         }
         if (current == plan[i].hook) {
             plan[i].was_hooked = 1;
             plan[i].needs_restore = 1;
         } else if (current != plan[i].expected) {
-            if (failed_index) *failed_index = i;
-            goto rollback;
+            if (!preflight_failed && failed_index) *failed_index = i;
+            preflight_failed = 1;
         }
+    }
+    if (preflight_failed) {
+        rb = fg_hook_rollback(plan, count, read_cb, write_cb, opaque);
+        if (rollback_failures) *rollback_failures = rb;
+        /* An unreadable slot leaves its state unknown: fail closed even if
+         * every other recognized hook was successfully restored. */
+        return (rb || preflight_uncertain) ? -1 : 0;
     }
 
     /* Commit only after all 11 (or caller-supplied) slots pass preflight. */
@@ -116,11 +127,9 @@ static int fg_hook_transaction(struct fg_hook_plan *plan, size_t count,
     return 1;
 
 rollback:
-    if (rollback_failures)
-        *rollback_failures = fg_hook_rollback(plan, count, read_cb, write_cb, opaque);
-    else if (fg_hook_rollback(plan, count, read_cb, write_cb, opaque) != 0)
-        return -1;
-    return rollback_failures && *rollback_failures ? -1 : 0;
+    rb = fg_hook_rollback(plan, count, read_cb, write_cb, opaque);
+    if (rollback_failures) *rollback_failures = rb;
+    return rb ? -1 : 0;
 }
 
 #ifndef HOST_TEST
