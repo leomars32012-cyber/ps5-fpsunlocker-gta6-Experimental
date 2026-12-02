@@ -485,7 +485,12 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         s->fn_get_flip_st && s->fn_submit_flip) {
         void *thr = 0;
         volatile uint32_t *fence = (volatile uint32_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0100ull);
-        memset(shared, 0, sizeof(*shared));
+        {
+            volatile uint8_t *shared_bytes = (volatile uint8_t *)shared;
+            uint32_t clear_i;
+            for (clear_i = 0u; clear_i < (uint32_t)sizeof(*shared); clear_i++)
+                shared_bytes[clear_i] = 0u;
+        }
         *fence = 0u;
         if (s->shader_size > 0u && s->shader_size <= 768u) {
             volatile uint8_t *sh_dst = (volatile uint8_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0800ull);
