@@ -234,14 +234,17 @@ static inline void emit_release_mem(volatile uint32_t *p, uint64_t addr, uint32_
 static inline uint32_t target_frame_us(const struct fg_rt_ctx *c) {
     uint32_t rate = __atomic_load_n(&c->game_flip_rate, __ATOMIC_RELAXED);
     if (rate == 3u || rate == 1u)
-        return 33333u; /* 30 -> 60 FPS (120Hz rate=3 or 60Hz rate=1) */
+        return 33367u; /* 30 -> 60 FPS on 59.94/119.88 Hz HDMI */
     return 25000u;     /* 40 -> 80 FPS */
 }
 
-static inline void fill_swap_tsharp(volatile uint32_t *t, uint64_t va) {
+static inline void fill_swap_tsharp(volatile uint32_t *t, uint64_t va,
+                                    uint32_t out_w, uint32_t out_h) {
+    uint32_t wm1 = out_w - 1u;
+    uint32_t hm1 = out_h - 1u;
     t[0] = (uint32_t)(va >> 8);
-    t[1] = 0xc3200000u | (uint32_t)((va >> 40) & 0xffu);
-    t[2] = 0x021bc3bfu; /* 3840x2160 */
+    t[1] = 0x03200000u | ((wm1 & 3u) << 30) | (uint32_t)((va >> 40) & 0xffu);
+    t[2] = ((wm1 >> 2) & 0xfffu) | ((hm1 & 0x3fffu) << 14);
     t[3] = 0x91b00facu; /* 2D, sw_mode=27, RGBA (R10G10B10A2_UNORM) */
     t[4] = 0u;
     t[5] = 0x00700000u;
@@ -496,7 +499,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
                 shared_bytes[clear_i] = 0u;
         }
         *fence = 0u;
-        if (s->shader_size > 0u && s->shader_size <= 768u) {
+        if (s->shader_size > 0u && s->shader_size <= sizeof(s->shader_code)) {
             volatile uint8_t *sh_dst = (volatile uint8_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0800ull);
             uint32_t j;
             for (j = 0u; j < s->shader_size; j++)
@@ -553,12 +556,29 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         volatile uint32_t *dt = (volatile uint32_t *)(uintptr_t)desc_va;
         const volatile uint32_t *vel_td = (const volatile uint32_t *)(uintptr_t)(scratch_va + 0x180ull);
         uint32_t curr_idx = __atomic_load_n(&c->last_real_buf, __ATOMIC_RELAXED) & 1u;
+        uint32_t out_w = 3840u, out_h = 2160u;
+        uint32_t inv_w = 0x39888889u, inv_h = 0x39f2b9d6u;
+        uint32_t half_w = 0x44f00000u, half_h = 0x44870000u;
         uint32_t vel_w = 2112u, vel_h = 1188u, vel_ok = 0u;
+        uint64_t stride = (c->swap_bufs[1] > c->swap_bufs[0])
+            ? (c->swap_bufs[1] - c->swap_bufs[0])
+            : (c->swap_bufs[0] - c->swap_bufs[1]);
         int j;
 
-        fill_swap_tsharp(dt + 0,  c->swap_bufs[curr_idx]);
-        fill_swap_tsharp(dt + 8,  c->swap_bufs[curr_idx ^ 1u]);
-        fill_swap_tsharp(dt + 16, dst);
+        /* Infer output mode from the registered real-buffer stride, matching upstream v1.32. */
+        if (stride >= 0x00400000ull && stride < 0x00c00000ull) {
+            out_w = 1920u; out_h = 1080u;
+            inv_w = 0x3a088889u; inv_h = 0x3a72b9d6u;
+            half_w = 0x44700000u; half_h = 0x44070000u;
+        } else if (stride >= 0x00c00000ull && stride < 0x01800000ull) {
+            out_w = 2560u; out_h = 1440u;
+            inv_w = 0x39cccccdu; inv_h = 0x3a360b61u;
+            half_w = 0x44a00000u; half_h = 0x44340000u;
+        }
+
+        fill_swap_tsharp(dt + 0,  c->swap_bufs[curr_idx], out_w, out_h);
+        fill_swap_tsharp(dt + 8,  c->swap_bufs[curr_idx ^ 1u], out_w, out_h);
+        fill_swap_tsharp(dt + 16, dst, out_w, out_h);
         for (j = 0; j < 8; j++)
             dt[24 + j] = vel_td[j];
         if (vel_td[0] != 0u) {
@@ -570,10 +590,26 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
                 vel_ok = 1u;
             }
         }
+        /* +0x80: velocity dimensions/validity and output bounds. */
         dt[32] = vel_w;
         dt[33] = vel_h;
         dt[34] = vel_ok;
-        dt[35] = 0u;
+        dt[35] = out_w - 1u;
+        /* +0x90: output bounds and proportional HUD zones. */
+        dt[36] = out_h - 1u;
+        dt[37] = (out_h * 180u) / 2160u;
+        dt[38] = (out_w * 820u) / 3840u;
+        dt[39] = (out_h * 1580u) / 2160u;
+        /* +0xa0: IEEE-754 1/output-size and half-output-size constants. */
+        dt[40] = inv_w;
+        dt[41] = inv_h;
+        dt[42] = half_w;
+        dt[43] = half_h;
+        /* +0xb0: bottom-right HUD zone and center reticle exclusion. */
+        dt[44] = (out_w * 3000u) / 3840u;
+        dt[45] = (out_h * 1580u) / 2160u;
+        dt[46] = (out_w >> 1) - 24u;
+        dt[47] = (out_h >> 1) - 24u;
 
         cb[n++] = 0xc0027602u; cb[n++] = 0x0000020cu;
         cb[n++] = (uint32_t)(sh_va >> 8);
@@ -593,8 +629,8 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         cb[n++] = (uint32_t)(desc_va & 0xffffffffu);
         cb[n++] = (uint32_t)(desc_va >> 32);
         cb[n++] = 0xc0031502u;
-        cb[n++] = 480u;
-        cb[n++] = 270u;
+        cb[n++] = (out_w + 7u) >> 3;
+        cb[n++] = (out_h + 7u) >> 3;
         cb[n++] = 1u;
         cb[n++] = 0x00000005u;
     } else {
@@ -637,7 +673,8 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
 static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
                                   uint32_t mode, void *ctx, void *params) {
     uint64_t now = 0;
-    uint64_t prev_exec = c->last_exec_us;
+    uint64_t prev_flip_ts = __atomic_load_n(&c->frame_ts_us, __ATOMIC_ACQUIRE);
+    uint64_t wait_start = now;
     fn_proc_time_us_t get_time = (fn_proc_time_us_t)(uintptr_t)s->fn_proc_time_us;
     fn_get_flip_st_t get_fst = (fn_get_flip_st_t)(uintptr_t)s->fn_get_flip_st;
     fn_usleep_t do_usleep = (fn_usleep_t)(uintptr_t)s->fn_usleep;
@@ -653,19 +690,21 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
     if (c->vo_handle > 0 && get_fst) {
         uint64_t st[16];
         int i;
-        /* Wait briefly (up to 10 ms from prev frame) until real frame N-1 lands on HDMI */
+        /* Wait for the next real N-1 HDMI landing; pacing absorbs this bounded wait. */
+        int32_t flip_rate = __atomic_load_n(&c->game_flip_rate, __ATOMIC_RELAXED);
+        uint64_t wait_limit_us = (flip_rate == 1 || flip_rate == 3) ? 14000ull : 6000ull;
         for (;;) {
             for (i = 0; i < 16; i++) st[i] = 0;
             c->flip_st_rc = get_fst(c->vo_handle, st);
-            if (c->flip_st_rc != 0 || !prev_exec || !get_time || !do_usleep)
+            if (c->flip_st_rc != 0 || !prev_flip_ts || !get_time || !do_usleep)
                 break;
             int cb_wait = (int)(st[7] & 0xffffffffu);
-            if ((cb_wait == 0 || cb_wait == 1) && st[1] > prev_exec)
+            if ((cb_wait == 0 || cb_wait == 1) && st[1] > prev_flip_ts)
                 break;
             now = get_time();
-            if (now <= prev_exec || (now - prev_exec) >= 10000ull)
+            if (now <= wait_start || (now - wait_start) >= wait_limit_us)
                 break;
-            do_usleep(500u);
+            do_usleep(400u);
         }
         if (get_time)
             now = get_time();
