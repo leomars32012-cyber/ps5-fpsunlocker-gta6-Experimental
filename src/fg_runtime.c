@@ -364,7 +364,8 @@ static void *fg_pace_thread(void *arg) {
         for (i = 0; i < 2; i++) {
             struct fg_surface_state_data *sf = &shared->surface[i];
             uint64_t ctrl = __atomic_load_n(&sf->ctrl, __ATOMIC_ACQUIRE);
-            if (fg_surface_state(ctrl) == FG_SURFACE_GPU_BUSY) {
+            if (fg_surface_state(ctrl) == FG_SURFACE_GPU_BUSY ||
+                fg_surface_state(ctrl) == FG_SURFACE_DROP_WAIT) {
                 uint32_t seq = fg_surface_seq(ctrl);
                 if (!job || (int32_t)(seq - job_seq) < 0) {
                     job = sf;
@@ -372,6 +373,12 @@ static void *fg_pace_thread(void *arg) {
                     job_seq = seq;
                 }
             }
+        }
+
+        if (job && fg_surface_state(job_ctrl) == FG_SURFACE_DROP_WAIT) {
+            /* Preserve dispatch order: do not pace a newer job until this EOP retires. */
+            do_usleep(500u);
+            continue;
         }
 
         if (job) {
@@ -414,26 +421,34 @@ static void *fg_pace_thread(void *arg) {
                     continue;
                 }
 
-                uint64_t expected = fg_surface_ctrl(job_seq, FG_SURFACE_GPU_BUSY);
-                uint64_t desired = fg_surface_ctrl(job_seq, FG_SURFACE_PACING_SUBMIT);
-                if (__atomic_compare_exchange_n(&job->ctrl, &expected, desired, 0,
-                                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                    /* The per-surface lease covers only the API call. */
-                    job->submit_count = vo_count;
-                    job->last_count = vo_count;
-                    rc = sub_flip(c->vo_handle, (int32_t)idx, 1, flip_arg);
-                    c->test_flip_rc = rc;
-                    if (rc == 0) {
-                        __atomic_store_n(&job->ctrl,
-                                         fg_surface_ctrl(job_seq, FG_SURFACE_DISPLAY_PENDING),
-                                         __ATOMIC_RELEASE);
-                        c->fg_flip_cnt++;
-                        last_fg_flip_us = now_flip;
-                    } else {
-                        __atomic_store_n(&job->ctrl,
-                                         fg_surface_ctrl(job_seq, FG_SURFACE_RETIRED),
-                                         __ATOMIC_RELEASE);
-                        c->fg_skip_cnt++;
+                uint64_t st2[16];
+                int k;
+                for (k = 0; k < 16; k++) st2[k] = 0;
+                if (get_fst(c->vo_handle, st2) == 0 &&
+                    st2[0] == vo_count &&
+                    (uint32_t)st2[7] == cur_buf &&
+                    (uint32_t)(st2[6] >> 32) == pending) {
+                    uint64_t expected = fg_surface_ctrl(job_seq, FG_SURFACE_GPU_BUSY);
+                    uint64_t desired = fg_surface_ctrl(job_seq, FG_SURFACE_PACING_SUBMIT);
+                    if (__atomic_compare_exchange_n(&job->ctrl, &expected, desired, 0,
+                                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                        /* The per-surface lease covers only the API call. */
+                        job->submit_count = st2[0];
+                        job->last_count = st2[0];
+                        rc = sub_flip(c->vo_handle, (int32_t)idx, 1, flip_arg);
+                        c->test_flip_rc = rc;
+                        if (rc == 0) {
+                            __atomic_store_n(&job->ctrl,
+                                             fg_surface_ctrl(job_seq, FG_SURFACE_DISPLAY_PENDING),
+                                             __ATOMIC_RELEASE);
+                            c->fg_flip_cnt++;
+                            last_fg_flip_us = now_flip;
+                        } else {
+                            __atomic_store_n(&job->ctrl,
+                                             fg_surface_ctrl(job_seq, FG_SURFACE_RETIRED),
+                                             __ATOMIC_RELEASE);
+                            c->fg_skip_cnt++;
+                        }
                     }
                 }
             }

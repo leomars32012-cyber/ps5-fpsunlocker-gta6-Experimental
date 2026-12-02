@@ -47,7 +47,7 @@ int main(void) {
         }
     }
     /* Base PS5 high-resolution heap and NativeFG share the main-pool budget.
-     * At res_pct=72: +168 MB transient +256 MB heap #2 +32 MB fg_rt
+     * At res_pct=72: +168 MB transient +256 MB heap #2 +64 MB fg_rt
      * leaves 5,780 MB in the main pool (5,812 MB without NativeFG). */
     {
         uint64_t heap_extra;
@@ -58,11 +58,11 @@ int main(void) {
         heap_extra = (uint64_t)(BASE_HEAP_PAGES_MED - BASE_HEAP_PAGES_STOCK) * 0x10000u
                    + BASE_HEAP2_ADD_MED;
         combined_pool = main_pool_after_reservations(heap_extra, g_fg_probe != 0u);
-        assert(combined_pool == (uint64_t)5780u * 1024u * 1024u);
+        assert(combined_pool == (uint64_t)5748u * 1024u * 1024u);
         assert(main_pool_after_reservations(heap_extra, 0) ==
                (uint64_t)5812u * 1024u * 1024u);
         assert(main_pool_after_reservations(0u, 1) ==
-               (uint64_t)6204u * 1024u * 1024u);
+               (uint64_t)6172u * 1024u * 1024u);
         assert(main_pool_after_reservations(heap_extra, 1) + FG_RT_POOL_RESERVE ==
                main_pool_after_reservations(heap_extra, 0));
         g_base_highres = DEFAULT_BASE_HIGHRES;
