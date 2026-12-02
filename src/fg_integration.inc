@@ -425,7 +425,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
             proc_read(pid, base + FG_RT_SYMS_RVA, cur_syms, (uint32_t)sizeof(cur_syms)) ||
             memcmp(cur_syms, &syms, sizeof(syms))) {
             logmsg("WARN", "fg_rt: RELRO syms write/readback failed at RVA=0x%08x", FG_RT_SYMS_RVA);
-            return 0;
+            return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
         }
         all_already = 0;
     }
@@ -434,7 +434,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
          proc_read(pid, base + FG_RT_CTX_RVA, cur_ctx, (uint32_t)sizeof(cur_ctx)) ||
          memcmp(cur_ctx, &zero_ctx, sizeof(zero_ctx)))) {
         logmsg("WARN", "fg_rt: fork-relocated context initialization/readback failed at RVA=0x%08x", FG_RT_CTX_RVA);
-        return 0;
+        return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
     } else if (ctx_st == 0) {
         all_already = 0;
     }
@@ -445,7 +445,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
             fg_rt_cave_status(cur_cave, blob, sizeof(blob)) != 1) {
             logmsg("WARN", "fg_rt: cave write/readback failed RVA=[0x%08x,0x%08x)",
                    FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA);
-            return 0;
+            return prior_syms_valid ? fg_rt_abort_stopped(pid, frozen) : 0;
         }
         all_already = 0;
     }
