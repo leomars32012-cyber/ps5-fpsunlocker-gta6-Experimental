@@ -281,6 +281,15 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         *frozen = 1;
         unfreezed = 0;
     }
+
+    /* Never commit live pointer redirects unless the game is definitely stopped. */
+    if (!*frozen) {
+        if (kill((pid_t)pid, SIGSTOP) != 0) {
+            logmsg("WARN", "fg_rt: GTAVI could not be frozen; transactional hook commit skipped");
+            return 0;
+        }
+        *frozen = 1;
+    }
     {
 #include "fg_shader_blob.h"
         if (sizeof(FG_SHADER_BLOB) <= sizeof(syms.shader_code)) {
