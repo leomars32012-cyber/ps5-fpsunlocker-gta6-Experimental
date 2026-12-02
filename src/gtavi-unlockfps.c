@@ -2787,8 +2787,13 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     }
 #endif
     if (fg_probe_hooked) {
-        g_fg_runtime_verified = 1;
-        logmsg("OK", "NativeFG verified: cave readback and transactional VideoOut 3/3, AGC 6/6, upscalers 2/2 hook commit");
+        if (hook_fg_rt_upscalers(pid, base)) {
+            g_fg_runtime_verified = 1;
+            logmsg("OK", "NativeFG verified: upstream runtime, VideoOut hooks and TAA2U/PSSR upscaler hooks");
+        } else {
+            fg_probe_hooked = 0;
+            logmsg("WARN", "NativeFG disabled for this session: one or more upscaler hooks did not verify");
+        }
     }
 
     format_opt_flags(flags, sizeof(flags));
