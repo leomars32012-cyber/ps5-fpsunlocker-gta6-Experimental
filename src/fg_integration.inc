@@ -196,20 +196,20 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
                    "fg_rt runtime blob exceeds verified executable-text cave");
     if (already)
         *already = 0;
-    /* Freeze and identify our saved table before any early return. If a
-     * previous build left hooks installed, do not resume on a later failure. */
-    if (!*frozen) {
-        if (kill((pid_t)pid, SIGSTOP) != 0) {
-            logmsg("WARN", "fg_rt: GTAVI could not be frozen at NativeFG entry");
-            return 0;
-        }
-        *frozen = 1;
-    }
+    /* Identify our saved table before any early return. If a previous build
+     * left hooks installed, do not resume the process on a later failure. */
     memset(&prior_syms, 0, sizeof(prior_syms));
     if (!proc_read(pid, base + FG_RT_SYMS_RVA, (uint8_t *)&prior_syms,
                    (uint32_t)sizeof(prior_syms)) &&
         prior_syms.magic == FG_CTX_MAGIC && prior_syms.base == base)
         prior_syms_valid = 1;
+    if (!*frozen) {
+        if (kill((pid_t)pid, SIGSTOP) != 0) {
+            logmsg("WARN", "fg_rt: GTAVI could not be frozen at NativeFG entry");
+            return prior_syms_valid ? -1 : 0;
+        }
+        *frozen = 1;
+    }
 
     if (!fg_rt_blob_fits(sizeof(FG_RUNTIME_BLOB))) {
         logmsg("WARN", "fg_rt: runtime blob %u B exceeds cave capacity %u B",
