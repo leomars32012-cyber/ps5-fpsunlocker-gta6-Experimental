@@ -451,7 +451,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
                    hook_fail < 11u ? hook_plan[hook_fail].name : "unknown",
                    (unsigned)hook_fail);
         }
-        return 0;
+        return tx_st < 0 ? -1 : 0;
     }
 
     for (k = 0; k < 11; k++) {
