@@ -23,6 +23,89 @@ struct agc_submit_info {
     uint8_t  pad[3];
 };
 
+#define FG_SURFACE_SIZE 0x02000000ull
+#define FG_SHARED_OFFSET 0x01fe0200ull
+
+enum fg_surface_state {
+    FG_SURFACE_FREE = 0u,
+    FG_SURFACE_WRITING = 1u,
+    FG_SURFACE_GPU_BUSY = 2u,
+    FG_SURFACE_PACING_SUBMIT = 3u,
+    FG_SURFACE_DISPLAY_PENDING = 4u,
+    FG_SURFACE_DISPLAY_ACTIVE = 5u,
+    FG_SURFACE_RETIRED = 6u,
+    FG_SURFACE_DROP_WAIT = 7u
+};
+
+struct fg_surface_state_data {
+    volatile uint64_t ctrl;
+    uint64_t frame_ts_us;
+    int64_t flip_arg;
+    uint64_t submit_count;
+    uint64_t last_count;
+    uint32_t buf_idx;
+    uint32_t reserved;
+};
+
+struct fg_shared_state {
+    struct fg_surface_state_data surface[2];
+};
+
+_Static_assert(sizeof(struct fg_shared_state) <= 0x200u,
+               "NativeFG surface ownership state exceeds reserved scratch window");
+
+static inline uint64_t fg_surface_ctrl(uint32_t seq, uint32_t state) {
+    return ((uint64_t)seq << 32) | (uint64_t)state;
+}
+
+static inline uint32_t fg_surface_seq(uint64_t ctrl) {
+    return (uint32_t)(ctrl >> 32);
+}
+
+static inline uint32_t fg_surface_state(uint64_t ctrl) {
+    return (uint32_t)ctrl;
+}
+
+static inline int fg_fence_reached(uint32_t done, uint32_t target) {
+    return (int32_t)(done - target) >= 0;
+}
+
+static inline struct fg_shared_state *fg_shared(struct fg_rt_ctx *c) {
+    return (struct fg_shared_state *)(uintptr_t)(c->fg_buf_va + FG_SHARED_OFFSET);
+}
+
+static void fg_update_display_retirement(struct fg_surface_state_data *sf,
+                                         uint64_t count, uint32_t pending,
+                                         uint32_t cur_buf) {
+    uint64_t ctrl = __atomic_load_n(&sf->ctrl, __ATOMIC_ACQUIRE);
+    uint32_t seq = fg_surface_seq(ctrl);
+    uint32_t state = fg_surface_state(ctrl);
+    uint32_t idx = sf->buf_idx;
+    uint64_t desired;
+
+    if (state == FG_SURFACE_DISPLAY_PENDING) {
+        if (cur_buf == idx && count > sf->submit_count) {
+            sf->last_count = count;
+            desired = fg_surface_ctrl(seq, FG_SURFACE_DISPLAY_ACTIVE);
+            (void)__atomic_compare_exchange_n(&sf->ctrl, &ctrl, desired, 0,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        } else if (cur_buf != idx && pending == 0u && count > sf->submit_count) {
+            desired = fg_surface_ctrl(seq, FG_SURFACE_RETIRED);
+            (void)__atomic_compare_exchange_n(&sf->ctrl, &ctrl, desired, 0,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+    } else if (state == FG_SURFACE_DISPLAY_ACTIVE) {
+        if (cur_buf == idx) {
+            sf->last_count = count;
+        } else if (count > sf->last_count) {
+            desired = fg_surface_ctrl(seq, FG_SURFACE_RETIRED);
+            (void)__atomic_compare_exchange_n(&sf->ctrl, &ctrl, desired, 0,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+    }
+}
+
+
 #define STR_HELPER(x) #x
 #define STR(x) STR_HELPER(x)
 
@@ -189,121 +272,174 @@ static void pace_game_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c, uin
 static void *fg_pace_thread(void *arg) {
     const struct fg_rt_syms *s = fg_syms();
     struct fg_rt_ctx *c = fg_ctx();
+    struct fg_shared_state *shared = fg_shared(c);
     fn_usleep_t do_usleep = (fn_usleep_t)(uintptr_t)s->fn_usleep;
     fn_proc_time_us_t get_time = (fn_proc_time_us_t)(uintptr_t)s->fn_proc_time_us;
     fn_get_flip_st_t get_fst = (fn_get_flip_st_t)(uintptr_t)s->fn_get_flip_st;
     fn_submit_flip_t sub_flip = (fn_submit_flip_t)(uintptr_t)s->fn_submit_flip;
     volatile uint32_t *fence = (volatile uint32_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0100ull);
-    uint32_t last_seq = 0u;
     uint64_t last_real_ts = 0ull;
     uint64_t last_fg_flip_us = 0ull;
+    uint64_t pll_anchor_count = 0ull, pll_anchor_proc = 0ull;
+    uint32_t pll_period_us = 0u, pll_nominal_us = 0u;
+    int pll_anchor_class = -1, pll_valid = 0;
     (void)arg;
 
     for (;;) {
-        uint32_t seq = c->pending_seq;
-        if (seq == last_seq) {
-            if (c->vo_handle > 0) {
-                uint64_t st0[16];
-                int k;
-                for (k = 0; k < 16; k++) st0[k] = 0;
-                if (get_fst(c->vo_handle, st0) == 0) {
-                    int cb0 = (int)(st0[7] & 0xffffffffu);
-                    if (cb0 == 0 || cb0 == 1) {
-                        c->last_real_buf = (uint32_t)cb0;
-                        if (st0[1] > last_real_ts)
-                            last_real_ts = st0[1];
+        uint64_t now = get_time();
+        uint64_t st[16];
+        uint64_t vo_count = 0ull, vo_proc = 0ull;
+        uint32_t pending = 0u, cur_buf = 0xffffffffu;
+        uint32_t fv = __atomic_load_n(fence, __ATOMIC_ACQUIRE);
+        uint32_t nominal = target_frame_us(c);
+        int status_ok = 0;
+        int cur_class = -1;
+        int i;
+
+        c->gpu_done_seq = fv;
+        for (i = 0; i < 16; i++) st[i] = 0;
+        if (c->vo_handle > 0 && get_fst(c->vo_handle, st) == 0) {
+            status_ok = 1;
+            vo_count = st[0];
+            vo_proc = st[1];
+            pending = (uint32_t)(st[6] >> 32);
+            cur_buf = (uint32_t)st[7];
+            cur_class = (cur_buf <= 1u) ? 0 : ((cur_buf == 2u || cur_buf == 3u) ? 1 : -1);
+
+            if (cur_buf == 0u || cur_buf == 1u) {
+                c->last_real_buf = cur_buf;
+                if (vo_proc > last_real_ts)
+                    last_real_ts = vo_proc;
+            }
+
+            for (i = 0; i < 2; i++)
+                fg_update_display_retirement(&shared->surface[i], vo_count, pending, cur_buf);
+
+            /* Learn the actual two-refresh period to prevent fixed-clock phase drift. */
+            if (!pll_valid || pll_nominal_us != nominal || cur_class < 0 ||
+                vo_count < pll_anchor_count) {
+                pll_anchor_count = vo_count;
+                pll_anchor_proc = vo_proc;
+                pll_anchor_class = cur_class;
+                pll_period_us = nominal;
+                pll_nominal_us = nominal;
+                pll_valid = 1;
+            } else if (cur_class == pll_anchor_class) {
+                uint64_t dc = vo_count - pll_anchor_count;
+                if (dc == 2ull) {
+                    uint64_t dp = (vo_proc > pll_anchor_proc) ? (vo_proc - pll_anchor_proc) : 0ull;
+                    if (dp >= (uint64_t)(nominal - 900u) &&
+                        dp <= (uint64_t)(nominal + 900u)) {
+                        pll_period_us = (uint32_t)(((uint64_t)pll_period_us * 7ull + dp) >> 3);
+                        if (pll_period_us < nominal - 900u) pll_period_us = nominal - 900u;
+                        if (pll_period_us > nominal + 900u) pll_period_us = nominal + 900u;
                     }
-                }
-            }
-            do_usleep(500u);
-            continue;
-        }
-        last_seq = seq;
-
-        if (c->vo_handle > 0) {
-            uint64_t st0[16];
-            int k;
-            for (k = 0; k < 16; k++) st0[k] = 0;
-            if (get_fst(c->vo_handle, st0) == 0) {
-                int cb0 = (int)(st0[7] & 0xffffffffu);
-                if (cb0 == 0 || cb0 == 1) {
-                    c->last_real_buf = (uint32_t)cb0;
-                    if (st0[1] > last_real_ts)
-                        last_real_ts = st0[1];
+                    pll_anchor_count = vo_count;
+                    pll_anchor_proc = vo_proc;
+                    pll_anchor_class = cur_class;
+                } else if (dc > 2ull) {
+                    pll_anchor_count = vo_count;
+                    pll_anchor_proc = vo_proc;
+                    pll_anchor_class = cur_class;
                 }
             }
         }
-        uint64_t start_us = c->frame_ts_us;
-        uint32_t frame_us = target_frame_us(c);
-        uint32_t half_dt = frame_us >> 1; /* 12500 us for 40->80, 16666 us for 30->60 */
-        uint32_t lead_dt = (half_dt > 2000u) ? (half_dt - 2000u) : half_dt;
-        uint64_t target_us = start_us + (uint64_t)lead_dt;
-        uint64_t base_real_ts = last_real_ts;
-        if (base_real_ts && start_us >= base_real_ts &&
-            (start_us - base_real_ts) < (uint64_t)frame_us) {
-            target_us = base_real_ts + (uint64_t)lead_dt;
-        }
-        uint64_t deadline_us = target_us + (uint64_t)frame_us;
 
-        for (;;) {
-            uint64_t now = get_time();
-            uint32_t fv = *fence;
-            c->gpu_done_seq = fv;
-            if (c->vo_handle > 0) {
-                uint64_t st0[16];
-                int k;
-                for (k = 0; k < 16; k++) st0[k] = 0;
-                if (get_fst(c->vo_handle, st0) == 0) {
-                    int cb0 = (int)(st0[7] & 0xffffffffu);
-                    if (cb0 == 0 || cb0 == 1) {
-                        c->last_real_buf = (uint32_t)cb0;
-                        if (st0[1] > last_real_ts)
-                            last_real_ts = st0[1];
-                    }
+        /* A timed-out job remains owned until its GPU EOP is visible. */
+        for (i = 0; i < 2; i++) {
+            struct fg_surface_state_data *sf = &shared->surface[i];
+            uint64_t ctrl = __atomic_load_n(&sf->ctrl, __ATOMIC_ACQUIRE);
+            if (fg_surface_state(ctrl) == FG_SURFACE_DROP_WAIT &&
+                fg_fence_reached(fv, fg_surface_seq(ctrl))) {
+                uint64_t desired = fg_surface_ctrl(fg_surface_seq(ctrl), FG_SURFACE_RETIRED);
+                (void)__atomic_compare_exchange_n(&sf->ctrl, &ctrl, desired, 0,
+                                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            }
+        }
+
+        /* Process the oldest unpublished GPU job first, preserving source order. */
+        struct fg_surface_state_data *job = 0;
+        uint64_t job_ctrl = 0ull;
+        uint32_t job_seq = 0u;
+        for (i = 0; i < 2; i++) {
+            struct fg_surface_state_data *sf = &shared->surface[i];
+            uint64_t ctrl = __atomic_load_n(&sf->ctrl, __ATOMIC_ACQUIRE);
+            if (fg_surface_state(ctrl) == FG_SURFACE_GPU_BUSY) {
+                uint32_t seq = fg_surface_seq(ctrl);
+                if (!job || (int32_t)(seq - job_seq) < 0) {
+                    job = sf;
+                    job_ctrl = ctrl;
+                    job_seq = seq;
                 }
             }
-            if (now >= deadline_us || (base_real_ts && last_real_ts > base_real_ts))
-                break;
-            if (fv >= seq && now >= target_us)
-                break;
-            if (target_us > now + 1500ull)
-                do_usleep(1000u);
-            else
-                do_usleep(250u);
         }
 
-        if (*fence >= seq && c->vo_handle > 0) {
-            uint64_t now_flip = get_time();
-            uint64_t min_gap = (uint64_t)(frame_us / 2u);
-            if (last_fg_flip_us && now_flip > last_fg_flip_us &&
-                (now_flip - last_fg_flip_us) < min_gap) {
+        if (job) {
+            uint64_t start_us = job->frame_ts_us;
+            int64_t flip_arg = job->flip_arg;
+            uint32_t frame_us = pll_period_us ? pll_period_us : nominal;
+            uint32_t half_dt = frame_us >> 1;
+            uint32_t lead_dt = (half_dt > 2000u) ? (half_dt - 2000u) : half_dt;
+            uint64_t target_us = start_us + (uint64_t)lead_dt;
+            uint64_t deadline_us;
+            uint64_t base_real_ts = last_real_ts;
+            uint32_t idx = job->buf_idx;
+
+            if (base_real_ts && start_us >= base_real_ts &&
+                (start_us - base_real_ts) < (uint64_t)frame_us)
+                target_us = base_real_ts + (uint64_t)lead_dt;
+            deadline_us = target_us + (uint64_t)frame_us;
+
+            if (now >= deadline_us) {
+                if (fg_fence_reached(fv, job_seq)) {
+                    uint64_t desired = fg_surface_ctrl(job_seq, FG_SURFACE_RETIRED);
+                    (void)__atomic_compare_exchange_n(&job->ctrl, &job_ctrl, desired, 0,
+                                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                } else {
+                    uint64_t desired = fg_surface_ctrl(job_seq, FG_SURFACE_DROP_WAIT);
+                    (void)__atomic_compare_exchange_n(&job->ctrl, &job_ctrl, desired, 0,
+                                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                }
                 c->fg_skip_cnt++;
-                continue;
-            }
-            uint64_t st[16];
-            int i;
-            for (i = 0; i < 16; i++) st[i] = 0;
-            if (get_fst(c->vo_handle, st) == 0) {
-                int cb = (int)(st[7] & 0xffffffffu);
-                uint32_t pending = (uint32_t)(st[6] >> 32);
-                /* Strict monotonic guard: never flip (N-1)+0.5 if real frame N already landed */
-                int late = ((cb == 0 || cb == 1) && base_real_ts && st[1] > base_real_ts);
-                if (!late && pending <= 1u) {
-                    int32_t rc = sub_flip(c->vo_handle, 2, 1, c->pending_flip_arg);
+            } else if (status_ok && fg_fence_reached(fv, job_seq) &&
+                       now >= target_us && cur_buf <= 3u &&
+                       (((cur_buf <= 1u) && pending == 0u) ||
+                        ((cur_buf == 2u || cur_buf == 3u) && pending == 1u))) {
+                uint64_t now_flip = get_time();
+                uint64_t min_gap = (uint64_t)(frame_us >> 1);
+                int32_t rc;
+                if (last_fg_flip_us && now_flip > last_fg_flip_us &&
+                    (now_flip - last_fg_flip_us) < min_gap) {
+                    do_usleep(500u);
+                    continue;
+                }
+
+                uint64_t expected = fg_surface_ctrl(job_seq, FG_SURFACE_GPU_BUSY);
+                uint64_t desired = fg_surface_ctrl(job_seq, FG_SURFACE_PACING_SUBMIT);
+                if (__atomic_compare_exchange_n(&job->ctrl, &expected, desired, 0,
+                                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    /* The per-surface lease covers only the API call. */
+                    job->submit_count = vo_count;
+                    job->last_count = vo_count;
+                    rc = sub_flip(c->vo_handle, (int32_t)idx, 1, flip_arg);
                     c->test_flip_rc = rc;
                     if (rc == 0) {
+                        __atomic_store_n(&job->ctrl,
+                                         fg_surface_ctrl(job_seq, FG_SURFACE_DISPLAY_PENDING),
+                                         __ATOMIC_RELEASE);
                         c->fg_flip_cnt++;
                         last_fg_flip_us = now_flip;
                     } else {
+                        __atomic_store_n(&job->ctrl,
+                                         fg_surface_ctrl(job_seq, FG_SURFACE_RETIRED),
+                                         __ATOMIC_RELEASE);
                         c->fg_skip_cnt++;
                     }
-                } else {
-                    c->fg_skip_cnt++;
                 }
             }
-        } else {
-            c->fg_skip_cnt++;
         }
+
+        do_usleep(500u);
     }
     return 0;
 }
@@ -311,25 +447,30 @@ static void *fg_pace_thread(void *arg) {
 static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
                           uint64_t now_us, int cur_buf, int64_t flip_arg) {
     uint64_t scratch_va;
-    uint32_t seq;
+    uint32_t seq, slot, buf_idx;
     uint64_t cb_va;
     volatile uint32_t *cb;
     uint64_t src, dst;
     uint32_t rem, n;
     struct agc_submit_info info;
+    struct fg_shared_state *shared;
+    struct fg_surface_state_data *surface;
+    uint64_t old_ctrl, writing_ctrl;
     fn_agc_compute_t submit_compute;
 
-    if (!c->fg_buf_va || !s->fn_agc[1])
+    if (!c->fg_buf_va || !(c->reg_state & 8u) || !s->fn_agc[1])
         return;
 
     if (cur_buf == 0 || cur_buf == 1)
         c->last_real_buf = (uint32_t)cur_buf;
 
+    shared = fg_shared(c);
     if (!c->pace_started && c->exec_count >= 35u &&
         s->fn_pth_create && s->fn_usleep && s->fn_proc_time_us &&
         s->fn_get_flip_st && s->fn_submit_flip) {
         void *thr = 0;
         volatile uint32_t *fence = (volatile uint32_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0100ull);
+        memset(shared, 0, sizeof(*shared));
         *fence = 0u;
         if (s->shader_size > 0u && s->shader_size <= 768u) {
             volatile uint8_t *sh_dst = (volatile uint8_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0800ull);
@@ -354,16 +495,36 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
     if (!src)
         return;
 
+    seq = __atomic_load_n(&c->pending_seq, __ATOMIC_ACQUIRE) + 1u;
+    if (!seq)
+        seq = 1u;
+    slot = (seq & 1u) ? 0u : 1u;
+    buf_idx = 2u + slot;
+    surface = &shared->surface[slot];
+
+    old_ctrl = __atomic_load_n(&surface->ctrl, __ATOMIC_ACQUIRE);
+    if (fg_surface_state(old_ctrl) != FG_SURFACE_FREE &&
+        fg_surface_state(old_ctrl) != FG_SURFACE_RETIRED)
+        return;
+    writing_ctrl = fg_surface_ctrl(seq, FG_SURFACE_WRITING);
+    if (!__atomic_compare_exchange_n(&surface->ctrl, &old_ctrl, writing_ctrl, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;
+
+    surface->buf_idx = buf_idx;
+    surface->frame_ts_us = now_us;
+    surface->flip_arg = flip_arg;
+    surface->submit_count = 0ull;
+    surface->last_count = 0ull;
+
     scratch_va = c->fg_buf_va + 0x01fe0000ull;
-    seq = c->pending_seq + 1u;
-    /* 2-slot ring buffer at +0x1000 / +0x2000 (4 KB per slot) */
     cb_va = scratch_va + ((seq & 1u) ? 0x2000ull : 0x1000ull);
     cb = (volatile uint32_t *)(uintptr_t)cb_va;
-    dst = c->fg_buf_va;
+    dst = c->fg_buf_va + ((uint64_t)slot * FG_SURFACE_SIZE);
     n = 0u;
 
     if ((s->flags & 8u) && s->shader_size > 0u && c->swap_bufs[0] && c->swap_bufs[1]) {
-        uint64_t sh_va = scratch_va + 0x0800ull; /* 256-byte aligned gfx1013 ISA */
+        uint64_t sh_va = scratch_va + 0x0800ull;
         uint64_t desc_va = scratch_va + ((seq & 1u) ? 0x0600ull : 0x0500ull);
         volatile uint32_t *dt = (volatile uint32_t *)(uintptr_t)desc_va;
         const volatile uint32_t *vel_td = (const volatile uint32_t *)(uintptr_t)(scratch_va + 0x180ull);
@@ -390,42 +551,34 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         dt[34] = vel_ok;
         dt[35] = 0u;
 
-        /* COMPUTE_PGM_LO / HI (sh_off 0x20c) */
         cb[n++] = 0xc0027602u; cb[n++] = 0x0000020cu;
         cb[n++] = (uint32_t)(sh_va >> 8);
         cb[n++] = (uint32_t)(sh_va >> 40);
-        /* COMPUTE_PGM_RSRC1 / RSRC2 (sh_off 0x212) */
         cb[n++] = 0xc0027602u; cb[n++] = 0x00000212u;
-        cb[n++] = 0xc02c01c7u; /* VGPRS=32(w64), SGPRS=64, FLOAT=0xc0, DX10_CLAMP, MEM_ORDERED, FWD_PROGRESS */
-        cb[n++] = 0x00000984u; /* USER_SGPR=2, TGID_X_EN=1, TGID_Y_EN=1, TIDIG_COMP_CNT=1 (X,Y) */
-        /* COMPUTE_PGM_RSRC3 (sh_off 0x228) */
+        cb[n++] = 0xc02c01c7u;
+        cb[n++] = 0x00000984u;
         cb[n++] = 0xc0017602u; cb[n++] = 0x00000228u;
         cb[n++] = 0x00000000u;
-        /* COMPUTE_NUM_THREAD_X / Y / Z (sh_off 0x207): 8x8x1 = Wave64 */
         cb[n++] = 0xc0037602u; cb[n++] = 0x00000207u;
         cb[n++] = 8u; cb[n++] = 8u; cb[n++] = 1u;
-        /* COMPUTE_RESOURCE_LIMITS + STATIC_THREAD_MGMT_SE0..1 (sh_off 0x215) */
         cb[n++] = 0xc0037602u; cb[n++] = 0x00000215u;
         cb[n++] = 0x00000000u; cb[n++] = 0xffffffffu; cb[n++] = 0xffffffffu;
-        /* COMPUTE_STATIC_THREAD_MGMT_SE2..3 (sh_off 0x219) */
         cb[n++] = 0xc0027602u; cb[n++] = 0x00000219u;
         cb[n++] = 0xffffffffu; cb[n++] = 0xffffffffu;
-        /* COMPUTE_USER_DATA_0..1 (sh_off 0x240): 64-bit ptr to descriptor table */
         cb[n++] = 0xc0027602u; cb[n++] = 0x00000240u;
         cb[n++] = (uint32_t)(desc_va & 0xffffffffu);
         cb[n++] = (uint32_t)(desc_va >> 32);
-        /* PKT3_DISPATCH_DIRECT (opcode 0x15, count 3, shader_type=1): 480x270 = 3840x2160 */
         cb[n++] = 0xc0031502u;
         cb[n++] = 480u;
         cb[n++] = 270u;
         cb[n++] = 1u;
-        cb[n++] = 0x00000005u; /* COMPUTE_SHADER_EN | FORCE_START_AT_000 (Wave64) */
+        cb[n++] = 0x00000005u;
     } else {
         rem = 0x01fe0000u;
         while (rem > 0u) {
             uint32_t chunk = (rem > 0x00100000u) ? 0x00100000u : rem;
-            cb[n + 0u] = 0xc0055000u; /* PKT3_DMA_DATA, count=5 (7 dwords) */
-            cb[n + 1u] = 0x80000000u; /* CP_SYNC=1, SRC_SEL=L2(0), DST_SEL=L2(0) */
+            cb[n + 0u] = 0xc0055000u;
+            cb[n + 1u] = 0x80000000u;
             cb[n + 2u] = (uint32_t)(src & 0xffffffffu);
             cb[n + 3u] = (uint32_t)(src >> 32);
             cb[n + 4u] = (uint32_t)(dst & 0xffffffffu);
@@ -448,10 +601,12 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
     submit_compute = (fn_agc_compute_t)(uintptr_t)s->fn_agc[1];
     c->gpu_rc1 = submit_compute(0x48u, &info);
     if (c->gpu_rc1 == 0) {
-        c->frame_ts_us = now_us;
-        c->pending_flip_arg = flip_arg;
-        __asm__ volatile("" ::: "memory");
-        c->pending_seq = seq;
+        __atomic_store_n(&c->pending_seq, seq, __ATOMIC_RELEASE);
+        __atomic_store_n(&surface->ctrl, fg_surface_ctrl(seq, FG_SURFACE_GPU_BUSY),
+                         __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&surface->ctrl, fg_surface_ctrl(seq, FG_SURFACE_RETIRED),
+                         __ATOMIC_RELEASE);
     }
 }
 
@@ -564,7 +719,7 @@ int32_t fg_hook_reg_bufs2(int32_t handle, int32_t set_idx, int32_t start_idx,
             int64_t phys = 0;
             void *va = 0;
             uint64_t dmem_sz = ((fn_dmem_size_t)(uintptr_t)s->fn_dmem_size)();
-            uint64_t buf_sz = 0x02000000ull; /* 32 MB (>= 0x01fe0000 4K stride) */
+            uint64_t buf_sz = 0x04000000ull; /* 64 MB: two contiguous 32 MB generated surfaces */
             fn_alloc_dmem_t alloc_dmem = (fn_alloc_dmem_t)(uintptr_t)s->fn_alloc_dmem;
             fn_map_dmem_t map_dmem = (fn_map_dmem_t)(uintptr_t)s->fn_map_dmem;
 
@@ -574,18 +729,22 @@ int32_t fg_hook_reg_bufs2(int32_t handle, int32_t set_idx, int32_t start_idx,
                 /* prot 0x33 = CPU_RW | GPU_RW */
                 c->fg_map_rc = map_dmem(&va, buf_sz, 0x33, 0, phys, 0x200000ull);
                 if (c->fg_map_rc == 0 && va) {
-                    uint64_t bufs3[12];
+                    uint64_t bufs4[16];
                     int i;
                     c->reg_state |= 4u;
                     c->fg_buf_phys = (uint64_t)phys;
                     c->fg_buf_va = (uint64_t)(uintptr_t)va;
                     for (i = 0; i < 8; i++)
-                        bufs3[i] = b[i];
-                    bufs3[8] = (uint64_t)(uintptr_t)va;
-                    bufs3[9] = 0;
-                    bufs3[10] = 0;
-                    bufs3[11] = 0;
-                    rc = orig(handle, set_idx, start_idx, bufs3, 3, attr, category, option);
+                        bufs4[i] = b[i];
+                    bufs4[8] = (uint64_t)(uintptr_t)va;
+                    bufs4[9] = 0;
+                    bufs4[10] = 0;
+                    bufs4[11] = 0;
+                    bufs4[12] = (uint64_t)(uintptr_t)va + FG_SURFACE_SIZE;
+                    bufs4[13] = 0;
+                    bufs4[14] = 0;
+                    bufs4[15] = 0;
+                    rc = orig(handle, set_idx, start_idx, bufs4, 4, attr, category, option);
                     c->fg_buf_rc = rc;
                     if (rc >= 0) {
                         c->reg_state |= 8u;

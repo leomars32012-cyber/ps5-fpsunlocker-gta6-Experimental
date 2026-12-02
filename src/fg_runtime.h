@@ -22,7 +22,7 @@
 #define FG_RT_CAVE_RVA         0x08f6a820u
 #define FG_RT_CAVE_END_RVA     0x08f6c000u
 #define FG_RT_CAVE_CAPACITY    (FG_RT_CAVE_END_RVA - FG_RT_CAVE_RVA)
-#define FG_RT_POOL_RESERVE     0x02000000ull
+#define FG_RT_POOL_RESERVE     0x04000000ull /* two contiguous 32 MB NativeFG surfaces */
 _Static_assert(FG_RT_CAVE_CAPACITY >= 4524u, "fg_rt cave must fit the measured runtime blob");
 #define FG_RT_SYMS_RVA         0x0a3eda40u
 #define FG_RT_CTX_RVA          0x0db60000u /* fork-safe unused tail after max active heap-array extent */
@@ -71,7 +71,7 @@ struct fg_rt_ctx {
     int32_t  fg_map_rc;        /* +0x2c: MapDirectMemory rc */
     int32_t  fg_buf_rc;        /* +0x30: RegisterBuffers2 rc for buf[2] */
     uint32_t exec_count;       /* +0x34 */
-    uint64_t fg_buf_va;        /* +0x38: mapped 32 MB 4K FG output buffer VA */
+    uint64_t fg_buf_va;        /* +0x38: mapped 64 MB pair of 32 MB 4K FG output surfaces */
     uint64_t fg_buf_phys;      /* +0x40: direct memory physical offset */
     uint64_t swap_bufs[2];     /* +0x48: game's buf[0] & buf[1] VAs */
     uint32_t exec_mode;        /* +0x58: 6 = TAA2U, 5 = PSSR */
