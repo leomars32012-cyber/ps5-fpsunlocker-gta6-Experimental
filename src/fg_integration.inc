@@ -154,7 +154,7 @@ static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size
 }
 
 static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already) {
-    struct fg_rt_syms syms;
+    struct fg_rt_syms syms, prior_syms;
     struct fg_rt_ctx zero_ctx;
     uint8_t cur_syms[sizeof(syms)];
     uint8_t blob[sizeof(FG_RUNTIME_BLOB)];
@@ -163,7 +163,7 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     uint64_t cave_va = base + FG_RT_CAVE_RVA;
     unsigned tries, k;
     int unfreezed = 0, sym_st, cave_st, ctx_st, all_already = 1;
-    int tx_st;
+    int prior_syms_valid = 0, tx_st;
     size_t hook_fail = 0, rollback_failures = 0;
     uint64_t cur_taa = 0, cur_pssr = 0;
     struct fg_hook_plan hook_plan[11] = {{0}};
@@ -242,11 +242,29 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         syms.fn_dmem_size = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetDirectMemorySize");
         syms.fn_proc_time_us = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetProcessTime");
     }
+    /* If a previous build left some AGC slots redirected, recover the
+     * original targets from our own previously-written immutable syms table. */
+    memset(&prior_syms, 0, sizeof(prior_syms));
+    if (!proc_read(pid, base + FG_RT_SYMS_RVA, (uint8_t *)&prior_syms,
+                   (uint32_t)sizeof(prior_syms)) &&
+        prior_syms.magic == FG_CTX_MAGIC && prior_syms.base == base) {
+        prior_syms_valid = 1;
+        for (k = 0; k < 6; k++)
+            if (!prior_syms.fn_agc[k])
+                prior_syms_valid = 0;
+    }
     for (k = 0; k < 6; k++) {
-        if (proc_read(pid, base + AGC_GOT_RVAS[k], (uint8_t *)&syms.fn_agc[k], 8)) {
+        uint64_t got = 0;
+        if (proc_read(pid, base + AGC_GOT_RVAS[k], (uint8_t *)&got, 8u)) {
             syms.fn_agc[k] = 0;
             logmsg("WARN", "fg_rt: could not read AGC GOT[%u] at RVA=0x%08x",
                    k, AGC_GOT_RVAS[k]);
+        } else if (prior_syms_valid &&
+                   (got == prior_syms.fn_agc[k] ||
+                    got == cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u))) {
+            syms.fn_agc[k] = prior_syms.fn_agc[k];
+        } else {
+            syms.fn_agc[k] = got;
         }
     }
 
