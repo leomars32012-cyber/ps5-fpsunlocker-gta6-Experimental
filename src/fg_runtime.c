@@ -40,6 +40,7 @@ enum fg_surface_state {
 struct fg_surface_state_data {
     volatile uint64_t ctrl;
     uint64_t frame_ts_us;
+    uint64_t base_real_ts;
     int64_t flip_arg;
     uint64_t submit_count;
     uint64_t last_count;
@@ -396,8 +397,21 @@ static void *fg_pace_thread(void *arg) {
             uint32_t lead_dt = (half_dt > 2000u) ? (half_dt - 2000u) : half_dt;
             uint64_t target_us = start_us + (uint64_t)lead_dt;
             uint64_t deadline_us;
-            uint64_t base_real_ts = last_real_ts;
+            uint64_t base_real_ts = job->base_real_ts;
             uint32_t idx = job->buf_idx;
+
+            /* Match upstream's monotonic presentation guard per generated surface:
+             * never publish N-1+0.5 after real frame N has reached HDMI. */
+            if (base_real_ts && last_real_ts > base_real_ts) {
+                uint64_t desired = fg_fence_reached(fv, job_seq)
+                    ? fg_surface_ctrl(job_seq, FG_SURFACE_RETIRED)
+                    : fg_surface_ctrl(job_seq, FG_SURFACE_DROP_WAIT);
+                (void)__atomic_compare_exchange_n(&job->ctrl, &job_ctrl, desired, 0,
+                                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                c->fg_skip_cnt++;
+                do_usleep(500u);
+                continue;
+            }
 
             if (base_real_ts && start_us >= base_real_ts &&
                 (start_us - base_real_ts) < (uint64_t)frame_us)
@@ -467,7 +481,8 @@ static void *fg_pace_thread(void *arg) {
 }
 
 static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
-                          uint64_t now_us, int cur_buf, int64_t flip_arg) {
+                          uint64_t now_us, int cur_buf, int64_t flip_arg,
+                          uint64_t base_real_ts) {
     uint64_t scratch_va;
     uint32_t seq, slot, buf_idx;
     uint64_t cb_va;
@@ -540,6 +555,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
 
     surface->buf_idx = buf_idx;
     surface->frame_ts_us = now_us;
+    surface->base_real_ts = base_real_ts;
     surface->flip_arg = flip_arg;
     surface->submit_count = 0ull;
     surface->last_count = 0ull;
@@ -755,7 +771,7 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
              * must not enqueue another FG job against the previous source frame. */
             if ((s->flags & 4u) && (c->reg_state & 8u) &&
                 (!c->pace_started || base_real_ts != 0ull)) {
-                submit_fg_job(s, c, now, cur_buf, (int64_t)st[3]);
+                submit_fg_job(s, c, now, cur_buf, (int64_t)st[3], base_real_ts);
             }
         }
     }
