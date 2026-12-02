@@ -75,7 +75,7 @@ static size_t fg_hook_rollback(struct fg_hook_plan *plan, size_t count,
 static int fg_hook_transaction(struct fg_hook_plan *plan, size_t count,
                                fg_hook_read_cb read_cb, fg_hook_write_cb write_cb,
                                void *opaque, size_t *failed_index,
-                               size_t *rollback_failures) {
+                               size_t *rollback_failures) __attribute__((unused)) {
     size_t i;
     uint64_t current = 0, readback = 0;
     if (!plan || !count || !read_cb || !write_cb)
@@ -667,10 +667,6 @@ static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
 #else
 static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already) {
     (void)pid; (void)base; (void)frozen; (void)already;
-    return 0;
-}
-static int hook_fg_rt_upscalers(uint32_t pid, uint64_t base) {
-    (void)pid; (void)base;
     return 0;
 }
 static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
