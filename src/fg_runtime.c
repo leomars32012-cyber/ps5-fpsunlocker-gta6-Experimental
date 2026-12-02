@@ -83,6 +83,9 @@ static void fg_update_display_retirement(struct fg_surface_state_data *sf,
     uint32_t idx = sf->buf_idx;
     uint64_t desired;
 
+    if (cur_buf > 3u)
+        return;
+
     if (state == FG_SURFACE_DISPLAY_PENDING) {
         if (cur_buf == idx && count > sf->submit_count) {
             sf->last_count = count;
@@ -229,7 +232,8 @@ static inline void emit_release_mem(volatile uint32_t *p, uint64_t addr, uint32_
 }
 
 static inline uint32_t target_frame_us(const struct fg_rt_ctx *c) {
-    if (c->game_flip_rate == 3 || c->game_flip_rate == 1)
+    uint32_t rate = __atomic_load_n(&c->game_flip_rate, __ATOMIC_RELAXED);
+    if (rate == 3u || rate == 1u)
         return 33333u; /* 30 -> 60 FPS (120Hz rate=3 or 60Hz rate=1) */
     return 25000u;     /* 40 -> 80 FPS */
 }
@@ -307,7 +311,7 @@ static void *fg_pace_thread(void *arg) {
             cur_class = (cur_buf <= 1u) ? 0 : ((cur_buf == 2u || cur_buf == 3u) ? 1 : -1);
 
             if (cur_buf == 0u || cur_buf == 1u) {
-                c->last_real_buf = cur_buf;
+                __atomic_store_n(&c->last_real_buf, cur_buf, __ATOMIC_RELAXED);
                 if (vo_proc > last_real_ts)
                     last_real_ts = vo_proc;
             }
@@ -477,7 +481,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         return;
 
     if (cur_buf == 0 || cur_buf == 1)
-        c->last_real_buf = (uint32_t)cur_buf;
+        __atomic_store_n(&c->last_real_buf, (uint32_t)cur_buf, __ATOMIC_RELAXED);
 
     shared = fg_shared(c);
     if (!c->pace_started && c->exec_count >= 35u &&
@@ -511,7 +515,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
     if (!c->pace_started || c->pace_thr_rc != 0)
         return;
 
-    src = c->swap_bufs[c->last_real_buf & 1u];
+    src = c->swap_bufs[__atomic_load_n(&c->last_real_buf, __ATOMIC_RELAXED) & 1u];
     if (!src)
         return;
 
@@ -548,7 +552,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         uint64_t desc_va = scratch_va + ((seq & 1u) ? 0x0600ull : 0x0500ull);
         volatile uint32_t *dt = (volatile uint32_t *)(uintptr_t)desc_va;
         const volatile uint32_t *vel_td = (const volatile uint32_t *)(uintptr_t)(scratch_va + 0x180ull);
-        uint32_t curr_idx = c->last_real_buf & 1u;
+        uint32_t curr_idx = __atomic_load_n(&c->last_real_buf, __ATOMIC_RELAXED) & 1u;
         uint32_t vel_w = 2112u, vel_h = 1188u, vel_ok = 0u;
         int j;
 
@@ -794,7 +798,7 @@ __attribute__((used, visibility("hidden")))
 int32_t fg_hook_set_flip_rate(int32_t handle, int32_t rate) {
     const struct fg_rt_syms *s = fg_syms();
     struct fg_rt_ctx *c = fg_ctx();
-    c->game_flip_rate = rate;
+    __atomic_store_n(&c->game_flip_rate, rate, __ATOMIC_RELAXED);
     if ((s->flags & 4u) && c->pace_started && c->pace_thr_rc == 0 && rate > 0)
         rate = 0; /* unlock VideoOut to 120 Hz / VRR so 80 Hz FG flips fit */
     return ((fn_set_flip_rate_t)(uintptr_t)s->fn_set_flip_rate)(handle, rate);
