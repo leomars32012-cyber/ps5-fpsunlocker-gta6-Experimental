@@ -669,6 +669,7 @@ static uint32_t g_heap_pages;      /* 0 = leave the heap stock */
 static uint32_t g_fg_probe = DEFAULT_FG_PROBE;
 static int g_fg_pool_reserved;
 static int g_fg_runtime_verified; /* only true after blob + every required hook reads back */
+static int g_fg_hook_rollback_failed; /* fatal: leave GTAVI stopped if hook restoration cannot be verified */
 
 static unsigned long elapsed_ms(void) {
     struct timespec t;
@@ -2527,6 +2528,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     char flags[256];
     int match;
 
+    g_fg_hook_rollback_failed = 0;
     logmsg("OK", "found %s pid %u%s, verifying eboot...", titleid, pid,
            already_open ? " (already open)" : "");
 
@@ -2757,10 +2759,21 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
 
     g_fg_runtime_verified = 0;
     if (g_fg_probe) {
-        if (g_fg_pool_reserved)
-            fg_probe_hooked = install_fg_runtime(pid, base, frozen, &fg_probe_alr);
-        else
+        if (g_fg_pool_reserved) {
+            int fg_install_status = install_fg_runtime(pid, base, frozen, &fg_probe_alr);
+            if (fg_install_status < 0) {
+                g_fg_hook_rollback_failed = 1;
+                fg_probe_hooked = 0;
+            } else {
+                fg_probe_hooked = fg_install_status;
+            }
+        } else {
             logmsg("WARN", "fg_rt: skipped because the combined main-pool reservation was not verified");
+        }
+    }
+    if (g_fg_hook_rollback_failed) {
+        notify("NativeFG rollback failed. GTAVI is being left stopped; close the game from the PS5 menu.");
+        return EXIT_WRITE_FAIL;
     }
 
     update_live_globals(pid, base);
@@ -2956,6 +2969,10 @@ int main(void) {
                 logmsg(frozen ? "OK" : "WARN", "GTAVI pid %u %s", pid,
                        frozen ? "frozen for early boot patches" : "could not be frozen");
             rc = patch_gtavi_session(pid, titleid, first_session && poll == 0, &frozen, &patches);
+            if (g_fg_hook_rollback_failed) {
+                logmsg("ERROR", "NativeFG rollback could not be verified; pid %u remains stopped to prevent execution through a partial hook set", pid);
+                return finish(EXIT_WRITE_FAIL);
+            }
 #ifndef HOST_TEST
             if (frozen && kill((pid_t)pid, SIGCONT))
                 logmsg("WARN", "SIGCONT to pid %u failed", pid);
