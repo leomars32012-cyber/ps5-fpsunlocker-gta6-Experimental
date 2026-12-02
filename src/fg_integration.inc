@@ -256,24 +256,34 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     memset(&prior_syms, 0, sizeof(prior_syms));
     if (!proc_read(pid, base + FG_RT_SYMS_RVA, (uint8_t *)&prior_syms,
                    (uint32_t)sizeof(prior_syms)) &&
-        prior_syms.magic == FG_CTX_MAGIC && prior_syms.base == base) {
+        prior_syms.magic == FG_CTX_MAGIC && prior_syms.base == base)
         prior_syms_valid = 1;
-        for (k = 0; k < 6; k++)
-            if (!prior_syms.fn_agc[k])
-                prior_syms_valid = 0;
-    }
     for (k = 0; k < 6; k++) {
         uint64_t got = 0;
+        uint64_t our_hook = cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u);
         if (proc_read(pid, base + AGC_GOT_RVAS[k], (uint8_t *)&got, 8u)) {
             syms.fn_agc[k] = 0;
             logmsg("WARN", "fg_rt: could not read AGC GOT[%u] at RVA=0x%08x",
                    k, AGC_GOT_RVAS[k]);
-        } else if (prior_syms_valid &&
-                   (got == prior_syms.fn_agc[k] ||
-                    got == cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u))) {
+        } else if (prior_syms_valid && prior_syms.fn_agc[k]) {
+            /* Preserve the saved original even if this GOT slot is already hooked. */
             syms.fn_agc[k] = prior_syms.fn_agc[k];
+        } else if (prior_syms_valid && got == our_hook) {
+            /* No saved original exists, so restoring this pointer cannot be safe. */
+            logmsg("ERROR", "fg_rt: AGC GOT[%u] is hooked but the saved original target is missing; leaving GTAVI stopped", k);
+            return -1;
         } else {
+            /* A prior table recorded no target for this slot; use the current
+             * non-hook pointer and refresh our owned table before installation. */
             syms.fn_agc[k] = got;
+        }
+    }
+    for (k = 0; k < 6; k++) {
+        if (!syms.fn_agc[k]) {
+            logmsg(prior_syms_valid ? "ERROR" : "WARN",
+                   "fg_rt: AGC GOT[%u] target is unavailable%s",
+                   k, prior_syms_valid ? "; cannot safely recover prior hooks" : "");
+            return prior_syms_valid ? -1 : 0;
         }
     }
 
@@ -342,7 +352,9 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         logmsg("WARN", "fg_rt: could not read RELRO padding at 0x%x", FG_RT_SYMS_RVA);
         return 0;
     }
-    sym_st = region_clean_or_matches(cur_syms, (const uint8_t *)&syms, sizeof(syms));
+    sym_st = prior_syms_valid
+        ? (memcmp(cur_syms, &syms, sizeof(syms)) == 0 ? 1 : 0)
+        : region_clean_or_matches(cur_syms, (const uint8_t *)&syms, sizeof(syms));
     if (sym_st < 0) {
         logmsg("WARN", "fg_rt: RELRO padding at 0x%x is not clean", FG_RT_SYMS_RVA);
         return 0;
