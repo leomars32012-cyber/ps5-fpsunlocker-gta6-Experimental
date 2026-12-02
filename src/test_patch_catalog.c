@@ -33,7 +33,122 @@ static int code_cave_is_zero(const struct exact_patch_site *site) {
     return 1;
 }
 
+struct fg_mock_memory {
+    uint64_t values[3];
+    uint32_t rvas[3];
+    uint64_t expected[3];
+    int writes;
+    int fail_write_number;
+    uint32_t block_restore_rva;
+};
+
+static int fg_mock_index(struct fg_mock_memory *m, uint32_t rva) {
+    int i;
+    for (i = 0; i < 3; i++)
+        if (m->rvas[i] == rva)
+            return i;
+    return -1;
+}
+
+static int fg_mock_read(void *opaque, uint32_t rva, uint64_t *value) {
+    struct fg_mock_memory *m = (struct fg_mock_memory *)opaque;
+    int i = fg_mock_index(m, rva);
+    if (i < 0)
+        return -1;
+    *value = m->values[i];
+    return 0;
+}
+
+static int fg_mock_write(void *opaque, uint32_t rva, uint64_t value) {
+    struct fg_mock_memory *m = (struct fg_mock_memory *)opaque;
+    int i = fg_mock_index(m, rva);
+    if (i < 0)
+        return -1;
+    m->writes++;
+    if (m->block_restore_rva == rva && value == m->expected[i] &&
+        m->values[i] != m->expected[i])
+        return -1;
+    m->values[i] = value; /* emulate a write that can land even when rc fails */
+    if (m->fail_write_number && m->writes == m->fail_write_number)
+        return -1;
+    return 0;
+}
+
+static void fg_mock_plan_init(struct fg_hook_plan plan[3], struct fg_mock_memory *m) {
+    unsigned i;
+    memset(m, 0, sizeof(*m));
+    for (i = 0; i < 3; i++) {
+        m->rvas[i] = 0x100u + i * 8u;
+        m->expected[i] = 0x1000u + i;
+        m->values[i] = m->expected[i];
+        plan[i] = (struct fg_hook_plan){ m->rvas[i], m->expected[i],
+            0x2000u + i, "mock", 0, 0 };
+    }
+}
+
+static int test_fg_hook_transaction(void) {
+    struct fg_hook_plan plan[3];
+    struct fg_mock_memory m;
+    size_t failed, rollback;
+    int rc;
+    unsigned i;
+
+    /* Successful all-or-nothing commit. */
+    fg_mock_plan_init(plan, &m);
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != 1 || rollback || m.values[0] != 0x2000u ||
+        m.values[1] != 0x2001u || m.values[2] != 0x2002u)
+        return 0;
+
+    /* A write that reports failure after landing must still be rolled back. */
+    fg_mock_plan_init(plan, &m);
+    m.fail_write_number = 2;
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != 0 || failed != 1u || rollback ||
+        m.values[0] != m.expected[0] || m.values[1] != m.expected[1] ||
+        m.values[2] != m.expected[2])
+        return 0;
+
+    /* If rollback itself cannot restore a pointer, report a hard failure. */
+    fg_mock_plan_init(plan, &m);
+    m.fail_write_number = 2;
+    m.block_restore_rva = 0x100u;
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != -1 || failed != 1u || rollback != 1u ||
+        m.values[0] == m.expected[0])
+        return 0;
+
+    /* A partial hook from an earlier attempt is restored if preflight rejects. */
+    fg_mock_plan_init(plan, &m);
+    m.values[0] = 0x2000u;
+    m.values[2] = 0xdeadbeefu;
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != 0 || failed != 2u || rollback ||
+        m.values[0] != m.expected[0] || m.values[1] != m.expected[1] ||
+        m.values[2] != 0xdeadbeefu || m.writes != 1)
+        return 0;
+
+    /* Idempotent complete installation performs no writes. */
+    fg_mock_plan_init(plan, &m);
+    for (i = 0; i < 3; i++)
+        m.values[i] = 0x2000u + i;
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != 1 || m.writes != 0)
+        return 0;
+    return 1;
+}
+
 int main(void) {
+    if (!test_fg_hook_transaction()) {
+        fprintf(stderr, "NativeFG transactional preflight/commit/rollback tests failed\\n");
+        return 1;
+    }
+
     /* fps=0 is an explicit stock mode; nonzero values retain the unlock path. */
     g_target_fps = 0u;
     if (!fps_stock_mode() || MIN_FPS != 0u) {
