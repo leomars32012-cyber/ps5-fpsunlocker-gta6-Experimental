@@ -15,6 +15,7 @@
  * by gtavi-unlockfps.c to the dynamically discovered clean cave RVA (XOM-safe). */
 #define FG_RT_CAVE_MIN_RVA     0x08f69300u
 #define FG_RT_CAVE_END_RVA     0x08f6c000u
+#define FG_RT_CAVE_CAPACITY    (FG_RT_CAVE_END_RVA - FG_RT_CAVE_MIN_RVA)
 #define FG_RT_CAVE_MAGIC       0x7a5c9600u
 
 /* Fixed RVAs in eboot.bin (RELRO padding + .bss): */
