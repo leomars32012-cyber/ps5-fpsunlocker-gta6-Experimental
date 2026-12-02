@@ -674,13 +674,14 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
                                   uint32_t mode, void *ctx, void *params) {
     uint64_t now = 0;
     uint64_t prev_flip_ts = __atomic_load_n(&c->frame_ts_us, __ATOMIC_ACQUIRE);
-    uint64_t wait_start = now;
+    uint64_t wait_start;
     fn_proc_time_us_t get_time = (fn_proc_time_us_t)(uintptr_t)s->fn_proc_time_us;
     fn_get_flip_st_t get_fst = (fn_get_flip_st_t)(uintptr_t)s->fn_get_flip_st;
     fn_usleep_t do_usleep = (fn_usleep_t)(uintptr_t)s->fn_usleep;
 
     if (get_time)
         now = get_time();
+    wait_start = now;
     c->exec_count++;
     c->exec_mode = mode;
     c->last_ctx_va = (uint64_t)(uintptr_t)ctx;
