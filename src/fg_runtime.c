@@ -676,7 +676,7 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
             if (cur_buf == 2)
                 c->saw_buf2++;
             else if (cur_buf == 0 || cur_buf == 1)
-                c->last_real_buf = (uint32_t)cur_buf;
+                __atomic_store_n(&c->last_real_buf, (uint32_t)cur_buf, __ATOMIC_RELAXED);
             if (c->exec_count == 36u) {
                 if (params) {
                     int j;
