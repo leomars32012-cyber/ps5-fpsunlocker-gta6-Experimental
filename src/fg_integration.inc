@@ -72,10 +72,10 @@ static size_t fg_hook_rollback(struct fg_hook_plan *plan, size_t count,
 
 /* Returns 1 on complete commit, 0 on failure with verified rollback,
  * and -1 if at least one rollback could not be verified. */
-static int fg_hook_transaction(struct fg_hook_plan *plan, size_t count,
+static int __attribute__((unused)) fg_hook_transaction(struct fg_hook_plan *plan, size_t count,
                                fg_hook_read_cb read_cb, fg_hook_write_cb write_cb,
                                void *opaque, size_t *failed_index,
-                               size_t *rollback_failures) __attribute__((unused)) {
+                               size_t *rollback_failures) {
     size_t i, rb = 0;
     uint64_t current = 0, readback = 0;
     int preflight_failed = 0, preflight_uncertain = 0;
