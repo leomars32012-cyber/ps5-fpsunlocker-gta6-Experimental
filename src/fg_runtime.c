@@ -673,10 +673,18 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
             for (i = 0; i < 8; i++)
                 c->flip_st_raw[i] = st[i];
             int cur_buf = (int)(st[7] & 0xffffffffu);
-            if (cur_buf == 2)
+            uint64_t base_real_ts = 0ull;
+            if (cur_buf == 2) {
                 c->saw_buf2++;
-            else if (cur_buf == 0 || cur_buf == 1)
+            } else if (cur_buf == 0 || cur_buf == 1) {
+                uint64_t previous_real_ts =
+                    __atomic_load_n(&c->frame_ts_us, __ATOMIC_ACQUIRE);
                 __atomic_store_n(&c->last_real_buf, (uint32_t)cur_buf, __ATOMIC_RELAXED);
+                if (st[1] > previous_real_ts) {
+                    base_real_ts = st[1];
+                    __atomic_store_n(&c->frame_ts_us, base_real_ts, __ATOMIC_RELEASE);
+                }
+            }
             if (c->exec_count == 36u) {
                 if (params) {
                     int j;
@@ -702,7 +710,11 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
                     }
                 }
             }
-            if ((s->flags & 4u) && (c->reg_state & 8u)) {
+            /* Once pacing is active, only dispatch from a newly landed real frame.
+             * A stale N-2 sample (generated buffer or unchanged flip timestamp)
+             * must not enqueue another FG job against the previous source frame. */
+            if ((s->flags & 4u) && (c->reg_state & 8u) &&
+                (!c->pace_started || base_real_ts != 0ull)) {
                 submit_fg_job(s, c, now, cur_buf, (int64_t)st[3]);
             }
         }
