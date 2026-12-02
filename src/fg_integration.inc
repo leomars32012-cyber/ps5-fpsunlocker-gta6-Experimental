@@ -16,6 +16,25 @@
 #define FG_RT_WAIT_TRIES           3000u
 #define FG_RT_WAIT_USEC            20000u
 
+#define FG_RT_CAVE_CAPACITY_TEST_ALIAS FG_RT_CAVE_CAPACITY
+static inline int fg_rt_blob_fits(size_t blob_size) {
+    return blob_size != 0u && blob_size <= (size_t)FG_RT_CAVE_CAPACITY;
+}
+
+/* Host-side contract for the upstream dynamic cave scan: 00/90/CC are padding. */
+static inline int fg_rt_cave_status(const uint8_t *cur, const uint8_t *blob, size_t blob_len) {
+    size_t i;
+    int installed;
+    if (!cur || !blob || !fg_rt_blob_fits(blob_len))
+        return -1;
+    installed = memcmp(cur, blob, blob_len) == 0;
+    for (i = installed ? blob_len : 0u; i < (size_t)FG_RT_CAVE_CAPACITY; i++) {
+        if (cur[i] != 0x00u && cur[i] != 0x90u && cur[i] != 0xccu)
+            return -1;
+    }
+    return installed ? 1 : 0;
+}
+
 #ifndef HOST_TEST
 static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size_t len) {
     size_t i;
@@ -53,7 +72,7 @@ static int find_clean_fg_cave(uint32_t pid, uint64_t base, size_t blob_sz, uint3
     size_t tail_sz = sizeof(tail);
     size_t off;
 
-    if (blob_sz > tail_sz)
+    if (!fg_rt_blob_fits(blob_sz) || blob_sz > tail_sz)
         return 0;
     if (proc_read(pid, base + FG_RT_CAVE_MIN_RVA, tail, (uint32_t)tail_sz))
         return 0;
