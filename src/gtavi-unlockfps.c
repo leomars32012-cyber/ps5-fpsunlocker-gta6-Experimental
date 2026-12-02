@@ -2772,7 +2772,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
     if (g_fg_hook_rollback_failed) {
-        notify("NativeFG rollback failed. GTAVI is being left stopped; close the game from the PS5 menu.");
+        notify("NativeFG hook state could not be made safe. GTAVI is being left stopped; close the game from the PS5 menu.");
         return EXIT_WRITE_FAIL;
     }
 
@@ -2970,7 +2970,7 @@ int main(void) {
                        frozen ? "frozen for early boot patches" : "could not be frozen");
             rc = patch_gtavi_session(pid, titleid, first_session && poll == 0, &frozen, &patches);
             if (g_fg_hook_rollback_failed) {
-                logmsg("ERROR", "NativeFG rollback could not be verified; pid %u remains stopped to prevent execution through a partial hook set", pid);
+                logmsg("ERROR", "NativeFG hook recovery could not be verified; pid %u remains stopped to prevent execution through a partial hook set", pid);
                 return finish(EXIT_WRITE_FAIL);
             }
 #ifndef HOST_TEST
