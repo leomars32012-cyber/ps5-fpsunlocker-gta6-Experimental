@@ -16,13 +16,12 @@
 #define FG_RT_WAIT_TRIES           3000u
 #define FG_RT_WAIT_USEC            20000u
 
-#define FG_RT_CAVE_CAPACITY_TEST_ALIAS FG_RT_CAVE_CAPACITY
 static inline int fg_rt_blob_fits(size_t blob_size) {
     return blob_size != 0u && blob_size <= (size_t)FG_RT_CAVE_CAPACITY;
 }
 
 /* Host-side contract for the upstream dynamic cave scan: 00/90/CC are padding. */
-static inline int fg_rt_cave_status(const uint8_t *cur, const uint8_t *blob, size_t blob_len) {
+static inline int __attribute__((unused)) fg_rt_cave_status(const uint8_t *cur, const uint8_t *blob, size_t blob_len) {
     size_t i;
     int installed;
     if (!cur || !blob || !fg_rt_blob_fits(blob_len))
