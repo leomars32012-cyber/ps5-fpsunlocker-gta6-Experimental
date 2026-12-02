@@ -153,40 +153,6 @@ static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size
     return (all_zero || all_cc) ? 0 : -1;
 }
 
-static int hook_pointer_slot(uint32_t pid, uint64_t base, uint32_t site_rva,
-                               uint64_t expected, uint64_t hook, const char *name) {
-    uint64_t current = 0, readback = 0;
-    if (proc_read(pid, base + site_rva, (uint8_t *)&current, 8u)) {
-        logmsg("WARN", "fg_rt: %s site RVA=0x%08x VA=0x%llx read failed",
-               name, site_rva, (unsigned long long)(base + site_rva));
-        return 0;
-    }
-    if (current == hook) {
-        logmsg("OK", "fg_rt: %s site RVA=0x%08x VA=0x%llx already -> 0x%llx readback=OK",
-               name, site_rva, (unsigned long long)(base + site_rva),
-               (unsigned long long)hook);
-        return 1;
-    }
-    if (current != expected) {
-        logmsg("WARN", "fg_rt: %s site RVA=0x%08x VA=0x%llx current=0x%llx expected=0x%llx; not patched",
-               name, site_rva, (unsigned long long)(base + site_rva),
-               (unsigned long long)current, (unsigned long long)expected);
-        return 0;
-    }
-    if (proc_write(pid, base + site_rva, (const uint8_t *)&hook, 8u) ||
-        proc_read(pid, base + site_rva, (uint8_t *)&readback, 8u) ||
-        readback != hook) {
-        logmsg("WARN", "fg_rt: %s site RVA=0x%08x VA=0x%llx write/readback failed (got 0x%llx)",
-               name, site_rva, (unsigned long long)(base + site_rva),
-               (unsigned long long)readback);
-        return 0;
-    }
-    logmsg("OK", "fg_rt: hooked %s site RVA=0x%08x VA=0x%llx original=0x%llx target=0x%llx readback=OK",
-           name, site_rva, (unsigned long long)(base + site_rva),
-           (unsigned long long)expected, (unsigned long long)hook);
-    return 2; /* 2 = newly patched, 1 = already patched */
-}
-
 static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already) {
     struct fg_rt_syms syms;
     struct fg_rt_ctx zero_ctx;
