@@ -40,6 +40,7 @@ struct fg_mock_memory {
     int writes;
     int fail_write_number;
     uint32_t block_restore_rva;
+    uint32_t fail_read_rva;
 };
 
 static int fg_mock_index(struct fg_mock_memory *m, uint32_t rva) {
@@ -53,7 +54,7 @@ static int fg_mock_index(struct fg_mock_memory *m, uint32_t rva) {
 static int fg_mock_read(void *opaque, uint32_t rva, uint64_t *value) {
     struct fg_mock_memory *m = (struct fg_mock_memory *)opaque;
     int i = fg_mock_index(m, rva);
-    if (i < 0)
+    if (i < 0 || m->fail_read_rva == rva)
         return -1;
     *value = m->values[i];
     return 0;
@@ -130,6 +131,27 @@ static int test_fg_hook_transaction(void) {
     if (rc != 0 || failed != 2u || rollback ||
         m.values[0] != m.expected[0] || m.values[1] != m.expected[1] ||
         m.values[2] != 0xdeadbeefu || m.writes != 1)
+        return 0;
+
+    /* Preflight scans past a mismatch and restores a later partial hook. */
+    fg_mock_plan_init(plan, &m);
+    m.values[1] = 0xdeadbeefu;
+    m.values[2] = 0x2002u;
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != 0 || failed != 1u || rollback ||
+        m.values[0] != m.expected[0] || m.values[1] != 0xdeadbeefu ||
+        m.values[2] != m.expected[2] || m.writes != 1)
+        return 0;
+
+    /* An unreadable slot is an unknown state: restore known hooks but fail closed. */
+    fg_mock_plan_init(plan, &m);
+    m.fail_read_rva = 0x108u;
+    m.values[2] = 0x2002u;
+    rc = fg_hook_transaction(plan, 3u, fg_mock_read, fg_mock_write,
+                             &m, &failed, &rollback);
+    if (rc != -1 || failed != 1u || rollback ||
+        m.values[2] != m.expected[2] || m.writes != 1)
         return 0;
 
     /* Idempotent complete installation performs no writes. */
