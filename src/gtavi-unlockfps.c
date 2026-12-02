@@ -667,6 +667,8 @@ static float g_scale;            /* final render scale (width and height aligned
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
 static uint32_t g_heap_pages;      /* 0 = leave the heap stock */
 static uint32_t g_fg_probe = DEFAULT_FG_PROBE;
+static int g_fg_pool_reserved;
+static int g_fg_runtime_verified; /* only true after blob + every required hook reads back */
 
 static unsigned long elapsed_ms(void) {
     struct timespec t;
@@ -1841,7 +1843,7 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", LowVol");
     if (g_base_highres)
         len += (size_t)snprintf(buf + len, sz - len, ", BaseHR");
-    if (g_fg_probe)
+    if (g_fg_runtime_verified)
         len += (size_t)snprintf(buf + len, sz - len, ", NativeFG");
 }
 
@@ -2288,6 +2290,14 @@ static void build_patches(struct patch_bundle *b) {
     memset(b->motion_blur[1].patch + 2, 0x90, 4);
 }
 
+static uint64_t main_pool_after_reservations(uint64_t heap_extra, int reserve_fg) {
+    uint64_t heap_rounded = (heap_extra + 0x1fffffu) & ~(uint64_t)0x1fffffu;
+    uint64_t fg_extra = reserve_fg ? FG_RT_POOL_RESERVE : 0u;
+    if (heap_rounded > POOL_STOCK || fg_extra > POOL_STOCK - heap_rounded)
+        return 0u;
+    return POOL_STOCK - heap_rounded - fg_extra;
+}
+
 static int verify_main_pool(uint32_t pid, uint64_t base, const char *tag) {
     uint8_t q[8];
     unsigned i;
@@ -2315,6 +2325,20 @@ static int write_main_pool(uint32_t pid, uint64_t base, uint64_t pool_new, const
             return 0;
         }
     }
+    return 1;
+}
+
+static int apply_fg_pool_reservation(uint32_t pid, uint64_t base) {
+    uint64_t pool_new = main_pool_after_reservations(0u, 1);
+    if (!pool_new || !verify_main_pool(pid, base, "fg_rt") ||
+        !write_main_pool(pid, base, pool_new, "fg_rt")) {
+        logmsg("WARN", "fg_rt: standalone 32 MB main-pool reservation failed");
+        return 0;
+    }
+    logmsg("OK", "fg_rt: main pool reserved 32 MB: %llu -> %llu MB (final=%llu MB)",
+           (unsigned long long)(POOL_STOCK >> 20),
+           (unsigned long long)(pool_new >> 20),
+           (unsigned long long)(pool_new >> 20));
     return 1;
 }
 
@@ -2376,7 +2400,11 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
     }
 
     extra = (uint64_t)(g_heap_pages - HEAP_PAGES_STOCK) * 0x10000u + (relocate ? HEAP2_ADD : 0u);
-    pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
+    pool_new = main_pool_after_reservations(extra, g_fg_probe != 0u);
+    if (!pool_new) {
+        logmsg("WARN", "pro_highres: combined heap + fg_rt reservation exceeds main pool");
+        return 0;
+    }
     /* Order keeps every partial failure safe: shrink pool first, grow heaps last. */
     if (!write_main_pool(pid, base, pool_new, "pro_highres"))
         return 0; /* heap left stock: the game still boots at stock size */
@@ -2406,9 +2434,10 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         logmsg("WARN", "heap size write failed");
         return 0;
     }
-    logmsg("OK", "render heap %u -> %u MB, main pool %llu -> %llu MB",
+    logmsg("OK", "render heap %u -> %u MB, main pool %llu -> %llu MB (fg_rt reserve=%u MB, final=%llu MB)",
            HEAP_PAGES_STOCK / 16u, g_heap_pages / 16u,
-           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20));
+           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20),
+           g_fg_probe ? 32u : 0u, (unsigned long long)(pool_new >> 20));
     return 1;
 }
 
@@ -2449,7 +2478,11 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
 
     extra = (uint64_t)(target_pages - BASE_HEAP_PAGES_STOCK) * 0x10000u + heap2_add;
-    pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
+    pool_new = main_pool_after_reservations(extra, g_fg_probe != 0u);
+    if (!pool_new) {
+        logmsg("WARN", "base_highres: combined heap + fg_rt reservation exceeds main pool");
+        return 0;
+    }
     /* Shrink pool first, grow heaps last so any partial failure stays safe. */
     if (!write_main_pool(pid, base, pool_new, "base_highres"))
         return 0;
@@ -2466,10 +2499,11 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         logmsg("WARN", "base_highres: base transient heap write failed");
         return 0;
     }
-    logmsg("OK", "base_highres: transient %u -> %u MB, heap 2 %llu -> %llu MB, main pool %llu -> %llu MB",
+    logmsg("OK", "base_highres: transient %u -> %u MB, heap 2 %llu -> %llu MB, main pool %llu -> %llu MB (fg_rt reserve=%u MB, final=%llu MB)",
            BASE_HEAP_PAGES_STOCK / 16u, target_pages / 16u,
            (unsigned long long)(BASE_HEAP2_STOCK >> 20), (unsigned long long)(h2 >> 20),
-           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20));
+           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20),
+           g_fg_probe ? 32u : 0u, (unsigned long long)(pool_new >> 20));
     return 1;
 }
 
@@ -2509,26 +2543,38 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     logmsg("OK", "GTAVI verified: %s pid %u base 0x%llx", titleid, pid,
            (unsigned long long)base);
 
-    if (g_heap_pages && !apply_highres_heap(pid, base)) {
-        /* Heap could not be enlarged: fall back to the largest mod-4 size below stock. */
-        g_res_pct = 66u;
-        g_pro_highres = 0u;
-        build_patches(b);
-        notify("high-res heap not applied; using %ux%u. Start GTAVI after this payload.",
-               g_res_w, g_res_h);
-    } else if (g_base_highres) {
+    {
+        int highres_pool_handled = 0;
+        int heap_pool_ready = 0;
+        g_fg_pool_reserved = 0;
         if (g_heap_pages) {
-            logmsg("WARN", "base_highres ignored because pro_highres heap expansion is active");
-        } else if (!apply_base_highres_heap(pid, base)) {
-            logmsg("WARN", "base_highres heap expansion not applied; continuing with stock heap");
+            highres_pool_handled = 1;
+            heap_pool_ready = apply_highres_heap(pid, base);
+            if (!heap_pool_ready) {
+                /* Heap could not be enlarged: fall back to the largest mod-4 size below stock. */
+                g_res_pct = 66u;
+                g_pro_highres = 0u;
+                build_patches(b);
+                notify("high-res heap not applied; using %ux%u. Start GTAVI after this payload.",
+                       g_res_w, g_res_h);
+            }
+            if (g_base_highres)
+                logmsg("WARN", "base_highres ignored because pro_highres heap expansion is active");
+        } else if (g_base_highres) {
+            highres_pool_handled = 1;
+            heap_pool_ready = apply_base_highres_heap(pid, base);
+            if (!heap_pool_ready)
+                logmsg("WARN", "base_highres heap expansion not applied; continuing with stock heap");
         }
-    }
-    else if (g_fg_probe) {
-        if (verify_main_pool(pid, base, "fg_rt") &&
-            write_main_pool(pid, base, POOL_STOCK - 0x02000000ull, "fg_rt"))
-            logmsg("OK", "fg_rt: reserved 32 MB from main pool (%llu -> %llu MB)",
-                   (unsigned long long)(POOL_STOCK >> 20),
-                   (unsigned long long)((POOL_STOCK - 0x02000000ull) >> 20));
+        if (g_fg_probe) {
+            if (!highres_pool_handled)
+                heap_pool_ready = apply_fg_pool_reservation(pid, base);
+            g_fg_pool_reserved = heap_pool_ready;
+            if (g_fg_pool_reserved)
+                logmsg("OK", "fg_rt: 32 MB pool reservation verified as part of the selected heap/pool plan");
+            else
+                logmsg("WARN", "fg_rt: pool reservation not verified; runtime installation will be skipped");
+        }
     }
     if (g_res_pct > 0)
         logmsg("INFO", "internal resolution %ux%u (scale %.5f)", g_res_w, g_res_h,
@@ -2709,8 +2755,13 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
-    if (g_fg_probe)
-        fg_probe_hooked = install_fg_runtime(pid, base, frozen, &fg_probe_alr);
+    g_fg_runtime_verified = 0;
+    if (g_fg_probe) {
+        if (g_fg_pool_reserved)
+            fg_probe_hooked = install_fg_runtime(pid, base, frozen, &fg_probe_alr);
+        else
+            logmsg("WARN", "fg_rt: skipped because the combined main-pool reservation was not verified");
+    }
 
     update_live_globals(pid, base);
     logmsg("OK", "all patches applied in %lu ms", elapsed_ms() - found_ms);
@@ -2722,8 +2773,17 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         *frozen = 0;
     }
 #endif
-    if (fg_probe_hooked)
-        hook_fg_rt_upscalers(pid, base);
+    if (fg_probe_hooked) {
+        int upscaler_status = hook_fg_rt_upscalers(pid, base);
+        if (upscaler_status) {
+            g_fg_runtime_verified = 1;
+            if (upscaler_status != 1)
+                fg_probe_alr = 0;
+            logmsg("OK", "NativeFG verified: cave readback, VideoOut 3/3, AGC 6/6, upscalers 2/2");
+        } else {
+            logmsg("WARN", "NativeFG remains inactive: upscaler hook readback was incomplete");
+        }
+    }
 
     format_opt_flags(flags, sizeof(flags));
     if (fps_stock_mode()) {
@@ -2747,7 +2807,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_particle_density_pct || particle_density_alr) &&
         (!g_low_volumetric || low_vol_alr) &&
         (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
-        (g_motion_blur || mb_alr) && (!g_fg_probe || fg_probe_alr) && !g_heap_pages && !g_base_highres) {
+        (g_motion_blur || mb_alr) && (!g_fg_probe || (fg_probe_alr && g_fg_runtime_verified)) && !g_heap_pages && !g_base_highres) {
         notify("already active (Res %u%%%s).", g_res_pct, flags);
     } else if (taa2u_applied) {
         notify("FPS Unlocked, Res %u%%%s", g_res_pct, flags);

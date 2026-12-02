@@ -18,7 +18,12 @@
 
 /* Fixed RVAs in eboot.bin (PS5 .text is execute-only / XOM, so fg_runtime.c
  * computes syms/ctx addresses via LEA + immediate without reading .text). */
-#define FG_RT_CAVE_RVA         0x08f69600u
+/* Verified 6,112-byte RX .text padding window after LOD3 and before 0x08f6c000. */
+#define FG_RT_CAVE_RVA         0x08f6a820u
+#define FG_RT_CAVE_END_RVA     0x08f6c000u
+#define FG_RT_CAVE_CAPACITY    (FG_RT_CAVE_END_RVA - FG_RT_CAVE_RVA)
+#define FG_RT_POOL_RESERVE     0x02000000ull
+_Static_assert(FG_RT_CAVE_CAPACITY >= 4524u, "fg_rt cave must fit the measured runtime blob");
 #define FG_RT_SYMS_RVA         0x0a3eda40u
 #define FG_RT_CTX_RVA          0x0db60000u /* fork-safe unused tail after max active heap-array extent */
 

@@ -18,7 +18,24 @@ static const uint32_t AGC_GOT_RVAS[6] = {
 #define FG_RT_REL_USEC             50000u
 #define FG_RT_WAIT_TRIES           3000u
 #define FG_RT_WAIT_USEC            20000u
-#define FG_RT_CAVE_MAX_SIZE        0x0a00u /* end 0x8f6a000; fork weather cave starts 0x8f6a400 */
+static inline int fg_rt_blob_fits(size_t blob_size) {
+    return blob_size != 0u && blob_size <= (size_t)FG_RT_CAVE_CAPACITY;
+}
+
+/* Mixed 00/CC padding is valid. An installed blob is valid only when the rest
+ * of the entire reserved cave remains padding. */
+static inline int fg_rt_cave_status(const uint8_t *cur, const uint8_t *blob, size_t blob_len) {
+    size_t i;
+    int installed;
+    if (!cur || !blob || !fg_rt_blob_fits(blob_len))
+        return -1;
+    installed = memcmp(cur, blob, blob_len) == 0;
+    for (i = installed ? blob_len : 0u; i < (size_t)FG_RT_CAVE_CAPACITY; i++) {
+        if (cur[i] != 0x00u && cur[i] != 0xccu)
+            return -1;
+    }
+    return installed ? 1 : 0;
+}
 
 #ifndef HOST_TEST
 static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size_t len) {
@@ -33,27 +50,69 @@ static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size
     return (all_zero || all_cc) ? 0 : -1;
 }
 
+static int hook_pointer_slot(uint32_t pid, uint64_t base, uint32_t site_rva,
+                               uint64_t expected, uint64_t hook, const char *name) {
+    uint64_t current = 0, readback = 0;
+    if (proc_read(pid, base + site_rva, (uint8_t *)&current, 8u)) {
+        logmsg("WARN", "fg_rt: %s site RVA=0x%08x VA=0x%llx read failed",
+               name, site_rva, (unsigned long long)(base + site_rva));
+        return 0;
+    }
+    if (current == hook) {
+        logmsg("OK", "fg_rt: %s site RVA=0x%08x VA=0x%llx already -> 0x%llx readback=OK",
+               name, site_rva, (unsigned long long)(base + site_rva),
+               (unsigned long long)hook);
+        return 1;
+    }
+    if (current != expected) {
+        logmsg("WARN", "fg_rt: %s site RVA=0x%08x VA=0x%llx current=0x%llx expected=0x%llx; not patched",
+               name, site_rva, (unsigned long long)(base + site_rva),
+               (unsigned long long)current, (unsigned long long)expected);
+        return 0;
+    }
+    if (proc_write(pid, base + site_rva, (const uint8_t *)&hook, 8u) ||
+        proc_read(pid, base + site_rva, (uint8_t *)&readback, 8u) ||
+        readback != hook) {
+        logmsg("WARN", "fg_rt: %s site RVA=0x%08x VA=0x%llx write/readback failed (got 0x%llx)",
+               name, site_rva, (unsigned long long)(base + site_rva),
+               (unsigned long long)readback);
+        return 0;
+    }
+    logmsg("OK", "fg_rt: hooked %s site RVA=0x%08x VA=0x%llx original=0x%llx target=0x%llx readback=OK",
+           name, site_rva, (unsigned long long)(base + site_rva),
+           (unsigned long long)expected, (unsigned long long)hook);
+    return 2; /* 2 = newly patched, 1 = already patched */
+}
+
 static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already) {
     struct fg_rt_syms syms;
     struct fg_rt_ctx zero_ctx;
     uint8_t cur_syms[sizeof(syms)];
     uint8_t blob[sizeof(FG_RUNTIME_BLOB)];
-    uint8_t cur_blob[sizeof(FG_RUNTIME_BLOB)];
+    uint8_t cur_cave[FG_RT_CAVE_CAPACITY];
     uint32_t vo_h = 0, kern_h = 0;
     uint64_t cave_va = base + FG_RT_CAVE_RVA;
     uint64_t hook_reg = cave_va + FG_ENTRY_REG_BUFS2;
     uint64_t hook_flip = cave_va + FG_ENTRY_SUBMIT_FLIP;
-    uint64_t cur_reg = 0, cur_flip = 0, rb = 0;
-    unsigned tries;
-    int unfreezed = 0, sym_st, blob_st, ctx_st;
+    uint64_t cur_reg = 0;
+    unsigned tries, k, agc_hooked = 0;
+    int unfreezed = 0, sym_st, cave_st, ctx_st, hook_st, all_already;
     uint8_t cur_ctx[sizeof(zero_ctx)];
 
-    /* The fork's weather cave begins at 0x8f6a400; stop before 0x8f6a000. */
-    if (sizeof(FG_RUNTIME_BLOB) > FG_RT_CAVE_MAX_SIZE) {
-        logmsg("WARN", "fg_rt: runtime blob %u B exceeds fork-safe cave limit %u B",
-               (unsigned)sizeof(FG_RUNTIME_BLOB), FG_RT_CAVE_MAX_SIZE);
+    _Static_assert(sizeof(FG_RUNTIME_BLOB) <= FG_RT_CAVE_CAPACITY,
+                   "fg_rt runtime blob exceeds verified executable-text cave");
+    if (already)
+        *already = 0;
+    if (!fg_rt_blob_fits(sizeof(FG_RUNTIME_BLOB))) {
+        logmsg("WARN", "fg_rt: runtime blob %u B exceeds cave capacity %u B",
+               (unsigned)sizeof(FG_RUNTIME_BLOB), (unsigned)FG_RT_CAVE_CAPACITY);
         return 0;
     }
+    logmsg("INFO", "fg_rt: selected .text cave RVA=[0x%08x,0x%08x) VA=[0x%llx,0x%llx), capacity=%u B blob=%u B",
+           FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA,
+           (unsigned long long)cave_va,
+           (unsigned long long)(cave_va + FG_RT_CAVE_CAPACITY),
+           (unsigned)FG_RT_CAVE_CAPACITY, (unsigned)sizeof(FG_RUNTIME_BLOB));
     if (FG_RT_CTX_RVA < NEW_ARRAY_RVA ||
         (uint64_t)FG_RT_CTX_RVA + sizeof(zero_ctx) > NEW_ARRAY_END_RVA) {
         logmsg("WARN", "fg_rt: relocated context is outside the fork's reserved heap region");
@@ -108,10 +167,12 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
         syms.fn_dmem_size = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetDirectMemorySize");
         syms.fn_proc_time_us = (uint64_t)kernel_dynlib_dlsym((pid_t)pid, kern_h, "sceKernelGetProcessTime");
     }
-    {
-        unsigned k;
-        for (k = 0; k < 6; k++)
-            proc_read(pid, base + AGC_GOT_RVAS[k], (uint8_t *)&syms.fn_agc[k], 8);
+    for (k = 0; k < 6; k++) {
+        if (proc_read(pid, base + AGC_GOT_RVAS[k], (uint8_t *)&syms.fn_agc[k], 8)) {
+            syms.fn_agc[k] = 0;
+            logmsg("WARN", "fg_rt: could not read AGC GOT[%u] at RVA=0x%08x",
+                   k, AGC_GOT_RVAS[k]);
+        }
     }
     {
 #include "fg_shader_blob.h"
@@ -156,123 +217,143 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
 
     memcpy(blob, FG_RUNTIME_BLOB, sizeof(blob));
 
-    if (proc_read(pid, cave_va, cur_blob, (uint32_t)sizeof(cur_blob))) {
-        logmsg("WARN", "fg_rt: could not read .text cave at 0x%x", FG_RT_CAVE_RVA);
+    if (proc_read(pid, cave_va, cur_cave, (uint32_t)sizeof(cur_cave))) {
+        logmsg("WARN", "fg_rt: could not read complete .text cave RVA=[0x%08x,0x%08x)",
+               FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA);
         return 0;
     }
-    blob_st = region_clean_or_matches(cur_blob, blob, sizeof(blob));
-    if (blob_st < 0) {
-        logmsg("WARN", "fg_rt: .text cave 0x%x is not clean", FG_RT_CAVE_RVA);
+    cave_st = fg_rt_cave_status(cur_cave, blob, sizeof(blob));
+    if (cave_st < 0) {
+        logmsg("WARN", "fg_rt: cave preflight failed; non-padding bytes found in RVA=[0x%08x,0x%08x)",
+               FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA);
         return 0;
     }
+    logmsg("INFO", "fg_rt: cave preflight RVA=[0x%08x,0x%08x) bytes=%u state=%s",
+           FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA, (unsigned)FG_RT_CAVE_CAPACITY,
+           cave_st == 1 ? "exact blob already present" : "00/CC padding verified");
 
-    proc_read(pid, base + VO_SUBMIT_FLIP_GOT_RVA, (uint8_t *)&cur_flip, 8);
-    if (cur_reg == hook_reg && cur_flip == hook_flip) {
-        logmsg("OK", "fg_rt: already hooked at 0x%llx", (unsigned long long)cave_va);
-        *already = 1;
-        return 1;
-    }
+    all_already = (sym_st == 1 && ctx_st == 1 && cave_st == 1);
 
     if (sym_st == 0) {
         if (proc_write(pid, base + FG_RT_SYMS_RVA, (const uint8_t *)&syms, (uint32_t)sizeof(syms)) ||
             proc_read(pid, base + FG_RT_SYMS_RVA, cur_syms, (uint32_t)sizeof(cur_syms)) ||
             memcmp(cur_syms, &syms, sizeof(syms))) {
-            logmsg("WARN", "fg_rt: RELRO syms write failed");
+            logmsg("WARN", "fg_rt: RELRO syms write/readback failed at RVA=0x%08x", FG_RT_SYMS_RVA);
             return 0;
         }
+        all_already = 0;
     }
     if (ctx_st == 0 &&
         (proc_write(pid, base + FG_RT_CTX_RVA, (const uint8_t *)&zero_ctx, (uint32_t)sizeof(zero_ctx)) ||
          proc_read(pid, base + FG_RT_CTX_RVA, cur_ctx, (uint32_t)sizeof(cur_ctx)) ||
          memcmp(cur_ctx, &zero_ctx, sizeof(zero_ctx)))) {
-        logmsg("WARN", "fg_rt: fork-relocated context initialization failed");
+        logmsg("WARN", "fg_rt: fork-relocated context initialization/readback failed at RVA=0x%08x", FG_RT_CTX_RVA);
+        return 0;
+    } else if (ctx_st == 0) {
+        all_already = 0;
+    }
+
+    if (cave_st == 0) {
+        if (proc_write(pid, cave_va, blob, (uint32_t)sizeof(blob)) ||
+            proc_read(pid, cave_va, cur_cave, (uint32_t)sizeof(cur_cave)) ||
+            fg_rt_cave_status(cur_cave, blob, sizeof(blob)) != 1) {
+            logmsg("WARN", "fg_rt: cave write/readback failed RVA=[0x%08x,0x%08x)",
+                   FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA);
+            return 0;
+        }
+        all_already = 0;
+    }
+    logmsg("OK", "fg_rt: cave RVA=[0x%08x,0x%08x) VA=[0x%llx,0x%llx) blob=%u/%u B readback=OK",
+           FG_RT_CAVE_RVA, FG_RT_CAVE_END_RVA,
+           (unsigned long long)cave_va,
+           (unsigned long long)(cave_va + FG_RT_CAVE_CAPACITY),
+           (unsigned)sizeof(blob), (unsigned)FG_RT_CAVE_CAPACITY);
+
+    hook_st = hook_pointer_slot(pid, base, VO_REG_BUFS2_GOT_RVA,
+                                syms.fn_reg_bufs2, hook_reg, "VideoOut RegisterBuffers2 GOT");
+    if (!hook_st)
+        return 0;
+    if (hook_st != 1) all_already = 0;
+
+    hook_st = hook_pointer_slot(pid, base, VO_SUBMIT_FLIP_GOT_RVA,
+                                syms.fn_submit_flip, hook_flip, "VideoOut SubmitFlip GOT");
+    if (!hook_st)
+        return 0;
+    if (hook_st != 1) all_already = 0;
+
+    if (!syms.fn_set_flip_rate) {
+        logmsg("WARN", "fg_rt: sceVideoOutSetFlipRate symbol unavailable; NativeFG hooks incomplete");
         return 0;
     }
+    hook_st = hook_pointer_slot(pid, base, VO_SET_FLIP_RATE_GOT_RVA,
+                                syms.fn_set_flip_rate,
+                                cave_va + FG_ENTRY_SET_FLIP_RATE,
+                                "VideoOut SetFlipRate GOT");
+    if (!hook_st)
+        return 0;
+    if (hook_st != 1) all_already = 0;
 
-    if (blob_st == 0) {
-        if (proc_write(pid, cave_va, blob, (uint32_t)sizeof(blob)) ||
-            proc_read(pid, cave_va, cur_blob, (uint32_t)sizeof(cur_blob)) ||
-            memcmp(cur_blob, blob, sizeof(blob))) {
-            logmsg("WARN", "fg_rt: blob write failed at 0x%x", FG_RT_CAVE_RVA);
-            return 0;
+    for (k = 0; k < 6; k++) {
+        uint64_t hook_a = cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u);
+        char name[48];
+        if (!syms.fn_agc[k]) {
+            logmsg("WARN", "fg_rt: AGC GOT site RVA=0x%08x has no resolved target",
+                   AGC_GOT_RVAS[k]);
+            continue;
+        }
+        (void)snprintf(name, sizeof(name), "AGC driver GOT[%u]", k);
+        hook_st = hook_pointer_slot(pid, base, AGC_GOT_RVAS[k],
+                                    syms.fn_agc[k], hook_a, name);
+        if (hook_st) {
+            agc_hooked++;
+            if (hook_st != 1) all_already = 0;
         }
     }
+    logmsg(agc_hooked == 6u ? "OK" : "WARN",
+           "fg_rt: AGC driver GOT hooks verified %u/6", agc_hooked);
+    if (agc_hooked != 6u)
+        return 0;
 
-    if (cur_reg == syms.fn_reg_bufs2) {
-        if (proc_write(pid, base + VO_REG_BUFS2_GOT_RVA, (const uint8_t *)&hook_reg, 8) ||
-            proc_read(pid, base + VO_REG_BUFS2_GOT_RVA, (uint8_t *)&rb, 8) || rb != hook_reg) {
-            logmsg("WARN", "fg_rt: RegisterBuffers2 GOT hook failed");
-            return 0;
-        }
-        logmsg("OK", "fg_rt: hooked RegisterBuffers2 -> 0x%llx", (unsigned long long)hook_reg);
-    } else {
-        logmsg("WARN", "fg_rt: RegisterBuffers2 GOT mismatch (0x%llx != 0x%llx)",
-               (unsigned long long)cur_reg, (unsigned long long)syms.fn_reg_bufs2);
-    }
-
-    if (cur_flip == syms.fn_submit_flip) {
-        if (proc_write(pid, base + VO_SUBMIT_FLIP_GOT_RVA, (const uint8_t *)&hook_flip, 8) ||
-            proc_read(pid, base + VO_SUBMIT_FLIP_GOT_RVA, (uint8_t *)&rb, 8) || rb != hook_flip) {
-            logmsg("WARN", "fg_rt: SubmitFlip GOT hook failed");
-            return 0;
-        }
-        logmsg("OK", "fg_rt: hooked SubmitFlip -> 0x%llx", (unsigned long long)hook_flip);
-    } else {
-        logmsg("WARN", "fg_rt: SubmitFlip GOT mismatch (0x%llx != 0x%llx)",
-               (unsigned long long)cur_flip, (unsigned long long)syms.fn_submit_flip);
-    }
-
-    if (syms.fn_set_flip_rate) {
-        uint64_t cur_sfr = 0;
-        uint64_t hook_sfr = cave_va + FG_ENTRY_SET_FLIP_RATE;
-        if (!proc_read(pid, base + VO_SET_FLIP_RATE_GOT_RVA, (uint8_t *)&cur_sfr, 8) &&
-            cur_sfr == syms.fn_set_flip_rate &&
-            !proc_write(pid, base + VO_SET_FLIP_RATE_GOT_RVA, (const uint8_t *)&hook_sfr, 8) &&
-            !proc_read(pid, base + VO_SET_FLIP_RATE_GOT_RVA, (uint8_t *)&rb, 8) && rb == hook_sfr)
-            logmsg("OK", "fg_rt: hooked SetFlipRate -> 0x%llx", (unsigned long long)hook_sfr);
-    }
-
-    {
-        unsigned k, hooked = 0;
-        for (k = 0; k < 6; k++) {
-            uint64_t hook_a = cave_va + FG_ENTRY_AGC_0 + (uint64_t)(k * 8u);
-            if (syms.fn_agc[k] &&
-                !proc_write(pid, base + AGC_GOT_RVAS[k], (const uint8_t *)&hook_a, 8) &&
-                !proc_read(pid, base + AGC_GOT_RVAS[k], (uint8_t *)&rb, 8) && rb == hook_a)
-                hooked++;
-        }
-        logmsg("OK", "fg_rt: hooked %u/6 libSceAgcDriver GOT slots", hooked);
-    }
-
+    if (all_already && already)
+        *already = 1;
+    logmsg("OK", "fg_rt: VideoOut 3/3 and AGC 6/6 hook sites passed write/readback verification");
     return 1;
 }
 
-static void hook_fg_rt_upscalers(uint32_t pid, uint64_t base) {
+static int hook_fg_rt_upscalers(uint32_t pid, uint64_t base) {
     uint64_t cave_va = base + FG_RT_CAVE_RVA;
     uint64_t hook_taa = cave_va + FG_ENTRY_TAA2U_EXEC;
     uint64_t hook_pssr = cave_va + FG_ENTRY_PSSR_EXEC;
-    uint64_t cur_taa = 0, cur_pssr = 0, rb = 0;
+    uint64_t cur_taa = 0, cur_pssr = 0;
     unsigned t;
+    int taa_st, pssr_st;
 
     for (t = 0; t < FG_RT_REL_TRIES; t++) {
         if (kill((pid_t)pid, 0) != 0)
-            return;
+            return 0;
         if (!proc_read(pid, base + TAA2U_EXEC_VTABLE_RVA, (uint8_t *)&cur_taa, 8) &&
             !proc_read(pid, base + PSSR_EXEC_VTABLE_RVA, (uint8_t *)&cur_pssr, 8) &&
             cur_taa != 0 && cur_pssr != 0)
             break;
         usleep(FG_RT_REL_USEC);
     }
+    if (!cur_taa || !cur_pssr) {
+        logmsg("WARN", "fg_rt: upscaler vtables did not become readable");
+        return 0;
+    }
 
-    if (cur_taa == base + TAA2U_EXEC_RVA &&
-        !proc_write(pid, base + TAA2U_EXEC_VTABLE_RVA, (const uint8_t *)&hook_taa, 8) &&
-        !proc_read(pid, base + TAA2U_EXEC_VTABLE_RVA, (uint8_t *)&rb, 8) && rb == hook_taa)
-        logmsg("OK", "fg_rt: hooked TAA2U::Execute -> 0x%llx", (unsigned long long)hook_taa);
-
-    if (cur_pssr == base + PSSR_EXEC_RVA &&
-        !proc_write(pid, base + PSSR_EXEC_VTABLE_RVA, (const uint8_t *)&hook_pssr, 8) &&
-        !proc_read(pid, base + PSSR_EXEC_VTABLE_RVA, (uint8_t *)&rb, 8) && rb == hook_pssr)
-        logmsg("OK", "fg_rt: hooked PSSR::Execute -> 0x%llx", (unsigned long long)hook_pssr);
+    taa_st = hook_pointer_slot(pid, base, TAA2U_EXEC_VTABLE_RVA,
+                               base + TAA2U_EXEC_RVA, hook_taa, "TAA2U::Execute vtable");
+    pssr_st = hook_pointer_slot(pid, base, PSSR_EXEC_VTABLE_RVA,
+                                base + PSSR_EXEC_RVA, hook_pssr, "PSSR::Execute vtable");
+    if (!taa_st || !pssr_st) {
+        logmsg("WARN", "fg_rt: upscaler hook verification incomplete (TAA2U=%d PSSR=%d)",
+               taa_st, pssr_st);
+        return 0;
+    }
+    logmsg("OK", "fg_rt: upscaler hook sites verified TAA2U RVA=0x%08x PSSR RVA=0x%08x",
+           TAA2U_EXEC_VTABLE_RVA, PSSR_EXEC_VTABLE_RVA);
+    return (taa_st == 1 && pssr_st == 1) ? 1 : 2;
 }
 
 static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
@@ -486,8 +567,9 @@ static int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *alr
     (void)pid; (void)base; (void)frozen; (void)already;
     return 0;
 }
-static void hook_fg_rt_upscalers(uint32_t pid, uint64_t base) {
+static int hook_fg_rt_upscalers(uint32_t pid, uint64_t base) {
     (void)pid; (void)base;
+    return 0;
 }
 static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
     (void)pid; (void)base;
