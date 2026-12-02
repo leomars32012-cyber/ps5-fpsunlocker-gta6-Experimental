@@ -37,6 +37,109 @@ static inline int fg_rt_cave_status(const uint8_t *cur, const uint8_t *blob, siz
     return installed ? 1 : 0;
 }
 
+/* Hook writes are transactional: preflight every slot before the first write.
+ * If commit fails, restore every slot already pointing at our hook (including
+ * a partial installation left by an earlier attempt) in reverse order. */
+typedef int (*fg_hook_read_cb)(void *opaque, uint32_t rva, uint64_t *value);
+typedef int (*fg_hook_write_cb)(void *opaque, uint32_t rva, uint64_t value);
+
+struct fg_hook_plan {
+    uint32_t rva;
+    uint64_t expected;
+    uint64_t hook;
+    const char *name;
+    int was_hooked;
+    int needs_restore;
+};
+
+static size_t fg_hook_rollback(struct fg_hook_plan *plan, size_t count,
+                               fg_hook_read_cb read_cb, fg_hook_write_cb write_cb,
+                               void *opaque) {
+    size_t i, failures = 0;
+    for (i = count; i > 0u; i--) {
+        struct fg_hook_plan *p = &plan[i - 1u];
+        uint64_t check = 0;
+        if (!p->needs_restore)
+            continue;
+        (void)write_cb(opaque, p->rva, p->expected);
+        if (read_cb(opaque, p->rva, &check) || check != p->expected)
+            failures++;
+        else
+            p->needs_restore = 0;
+    }
+    return failures;
+}
+
+/* Returns 1 on complete commit, 0 on failure with verified rollback,
+ * and -1 if at least one rollback could not be verified. */
+static int fg_hook_transaction(struct fg_hook_plan *plan, size_t count,
+                               fg_hook_read_cb read_cb, fg_hook_write_cb write_cb,
+                               void *opaque, size_t *failed_index,
+                               size_t *rollback_failures) {
+    size_t i;
+    uint64_t current = 0, readback = 0;
+    if (!plan || !count || !read_cb || !write_cb)
+        return 0;
+    if (failed_index) *failed_index = count;
+    if (rollback_failures) *rollback_failures = 0u;
+
+    /* Full preflight: no hook pointer is changed until every slot is known. */
+    for (i = 0; i < count; i++) {
+        plan[i].was_hooked = 0;
+        plan[i].needs_restore = 0;
+        if (read_cb(opaque, plan[i].rva, &current) != 0) {
+            if (failed_index) *failed_index = i;
+            goto rollback;
+        }
+        if (current == plan[i].hook) {
+            plan[i].was_hooked = 1;
+            plan[i].needs_restore = 1;
+        } else if (current != plan[i].expected) {
+            if (failed_index) *failed_index = i;
+            goto rollback;
+        }
+    }
+
+    /* Commit only after all 11 (or caller-supplied) slots pass preflight. */
+    for (i = 0; i < count; i++) {
+        if (plan[i].was_hooked)
+            continue;
+        /* Mark before write: a failed write may still have partially landed. */
+        plan[i].needs_restore = 1;
+        if (write_cb(opaque, plan[i].rva, plan[i].hook) != 0 ||
+            read_cb(opaque, plan[i].rva, &readback) != 0 ||
+            readback != plan[i].hook) {
+            if (failed_index) *failed_index = i;
+            goto rollback;
+        }
+    }
+    return 1;
+
+rollback:
+    if (rollback_failures)
+        *rollback_failures = fg_hook_rollback(plan, count, read_cb, write_cb, opaque);
+    else if (fg_hook_rollback(plan, count, read_cb, write_cb, opaque) != 0)
+        return -1;
+    return rollback_failures && *rollback_failures ? -1 : 0;
+}
+
+#ifndef HOST_TEST
+struct fg_hook_proc_io {
+    uint32_t pid;
+    uint64_t base;
+};
+
+static int fg_hook_proc_read(void *opaque, uint32_t rva, uint64_t *value) {
+    struct fg_hook_proc_io *io = (struct fg_hook_proc_io *)opaque;
+    return proc_read(io->pid, io->base + rva, (uint8_t *)value, 8u);
+}
+
+static int fg_hook_proc_write(void *opaque, uint32_t rva, uint64_t value) {
+    struct fg_hook_proc_io *io = (struct fg_hook_proc_io *)opaque;
+    return proc_write(io->pid, io->base + rva, (const uint8_t *)&value, 8u);
+}
+#endif
+
 #ifndef HOST_TEST
 static int region_clean_or_matches(const uint8_t *cur, const uint8_t *want, size_t len) {
     size_t i;
