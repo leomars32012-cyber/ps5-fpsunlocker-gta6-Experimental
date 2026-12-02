@@ -401,9 +401,14 @@ static void *fg_pace_thread(void *arg) {
         if (job) {
             uint64_t start_us = job->frame_ts_us;
             int64_t flip_arg = job->flip_arg;
-            uint32_t frame_us = pll_period_us ? pll_period_us : nominal;
+            int is_60hz = (__atomic_load_n(&c->game_flip_rate, __ATOMIC_RELAXED) == 1);
+            /* Match upstream's dedicated 60 Hz cadence. The dual-surface
+             * ownership machine remains unchanged; only the presentation
+             * window/queue policy differs for this mode. */
+            uint32_t frame_us = is_60hz ? nominal : (pll_period_us ? pll_period_us : nominal);
             uint32_t half_dt = frame_us >> 1;
-            uint32_t lead_dt = (half_dt > 2000u) ? (half_dt - 2000u) : half_dt;
+            uint32_t lead_dt = is_60hz ? 0u :
+                ((half_dt > 2000u) ? (half_dt - 2000u) : half_dt);
             uint64_t target_us = start_us + (uint64_t)lead_dt;
             uint64_t deadline_us;
             uint64_t base_real_ts = job->base_real_ts;
@@ -425,7 +430,11 @@ static void *fg_pace_thread(void *arg) {
             if (base_real_ts && start_us >= base_real_ts &&
                 (start_us - base_real_ts) < (uint64_t)frame_us)
                 target_us = base_real_ts + (uint64_t)lead_dt;
-            deadline_us = target_us + (uint64_t)frame_us;
+            /* Upstream 60 Hz path gives each generated frame one 14.5 ms
+             * presentation window measured from the real-frame timestamp. */
+            deadline_us = is_60hz
+                ? ((base_real_ts ? base_real_ts : start_us) + 14500ull)
+                : (target_us + (uint64_t)frame_us);
 
             if (now >= deadline_us) {
                 if (fg_fence_reached(fv, job_seq)) {
@@ -440,14 +449,15 @@ static void *fg_pace_thread(void *arg) {
                 c->fg_skip_cnt++;
             } else if (status_ok && fg_fence_reached(fv, job_seq) &&
                        now >= target_us && cur_buf <= 3u &&
-                       (((cur_buf <= 1u) && pending == 0u) ||
-                        ((cur_buf == 2u || cur_buf == 3u) && pending == 1u))) {
+                       (is_60hz ? (pending == 0u) :
+                        (((cur_buf <= 1u) && pending == 0u) ||
+                         ((cur_buf == 2u || cur_buf == 3u) && pending == 1u)))) {
                 uint64_t now_flip = get_time();
                 uint64_t min_gap = (uint64_t)(frame_us >> 1);
                 int32_t rc;
                 if (last_fg_flip_us && now_flip > last_fg_flip_us &&
                     (now_flip - last_fg_flip_us) < min_gap) {
-                    do_usleep(500u);
+                    do_usleep(is_60hz ? 100u : 500u);
                     continue;
                 }
 
@@ -484,7 +494,11 @@ static void *fg_pace_thread(void *arg) {
             }
         }
 
-        do_usleep(500u);
+        /* While a 60 Hz job is waiting for its empty VideoOut queue,
+         * poll at the upstream 100 us cadence; idle polling stays at 500 us. */
+        do_usleep(job &&
+                  __atomic_load_n(&c->game_flip_rate, __ATOMIC_RELAXED) == 1
+                      ? 100u : 500u);
     }
     return 0;
 }
