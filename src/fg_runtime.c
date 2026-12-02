@@ -353,6 +353,14 @@ static void *fg_pace_thread(void *arg) {
             }
         }
 
+        /* Merge the game-thread's latest real-flip sample so a short status-poll
+         * gap cannot hide a newer real frame from the per-surface late guard. */
+        {
+            uint64_t sampled_real_ts = __atomic_load_n(&c->frame_ts_us, __ATOMIC_ACQUIRE);
+            if (sampled_real_ts > last_real_ts)
+                last_real_ts = sampled_real_ts;
+        }
+
         /* A timed-out job remains owned until its GPU EOP is visible. */
         for (i = 0; i < 2; i++) {
             struct fg_surface_state_data *sf = &shared->surface[i];
