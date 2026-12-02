@@ -1,3 +1,4 @@
+/* NativeFG final test candidate: upstream v1.32 timing/MCFG features with dual-surface ownership. */
 /* fg_runtime.c -- position-independent C runtime injected into GTAVI's .text
  * tail cave for Frame Generation (Stage 3A: AGC call profiling, SetFlipRate
  * tracking, and live buf[2] SubmitFlip verification). */
