@@ -45,23 +45,33 @@ int main(void) {
         fprintf(stderr, "FPS unlock-mode validation failed\n");
         return 1;
     }
-    g_target_fps = 0u;
-    g_fwtimer_floor_mode = 30u;
-    if (!fps_stock_mode() || fwtimer_floor_bits() != 0x3d088889u || fwtimer_timestep_divisor() != 30u) {
-        fprintf(stderr, "Independent 30 Hz fwTimer mode with native FPS cap validation failed\n");
-        return 1;
+    /* Upstream fwTimer behavior is fixed at 1/3000s and independent of FPS cap. */
+    {
+        struct patch_bundle b;
+        static const uint8_t timestep_patch[6] = {0xb8,0xb8,0x0b,0x00,0x00,0x90};
+        static const uint8_t timestep2_patch[8] = {
+            0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90
+        };
+        g_target_fps = 0u;
+        build_patches(&b);
+        if (!fps_stock_mode() ||
+            b.timestep.rva != TIMESTEP_RVA || b.timestep.len != TIMESTEP_LEN ||
+            memcmp(b.timestep.patch, timestep_patch, sizeof(timestep_patch)) ||
+            b.timestep2.rva != TIMESTEP2_RVA || b.timestep2.len != TIMESTEP2_LEN ||
+            memcmp(b.timestep2.patch, timestep2_patch, sizeof(timestep2_patch))) {
+            fprintf(stderr, "Fixed upstream fwTimer patch validation failed in FPS stock mode\\n");
+            return 1;
+        }
+        g_target_fps = 60u;
+        build_patches(&b);
+        if (fps_stock_mode() ||
+            memcmp(b.timestep.patch, timestep_patch, sizeof(timestep_patch)) ||
+            memcmp(b.timestep2.patch, timestep2_patch, sizeof(timestep2_patch))) {
+            fprintf(stderr, "fwTimer floor must remain fixed when custom FPS cap is enabled\\n");
+            return 1;
+        }
+        g_target_fps = DEFAULT_FPS;
     }
-    g_target_fps = 60u;
-    if (fps_stock_mode() || fwtimer_floor_bits() != 0x3d088889u || fwtimer_timestep_divisor() != 30u) {
-        fprintf(stderr, "Independent 30 Hz fwTimer mode with custom FPS cap validation failed\n");
-        return 1;
-    }
-    g_fwtimer_floor_mode = 0u;
-    if (fwtimer_floor_bits() != 0x39aec33eu || fwtimer_timestep_divisor() != 3000u) {
-        fprintf(stderr, "Default fwTimer mode regression validation failed\n");
-        return 1;
-    }
-    g_target_fps = DEFAULT_FPS;
 
     if (sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]) != 2 ||
         !validate_group(WEATHER_FIX_SITES, 2) ||
@@ -273,6 +283,67 @@ int main(void) {
         g_res_pct = DEFAULT_RES_PCT;
     }
 
-    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, ParticleDensity, all SoftShadow writers, and all LodScale writers/initializer.");
+    /* NativeFG upstream dynamic-cave range and padding/readback contract. */
+    {
+        uint8_t cave[FG_RT_CAVE_CAPACITY];
+        uint8_t blob[4524u];
+        size_t i;
+        if (FG_RT_CAVE_MIN_RVA != 0x08f69300u ||
+            FG_RT_CAVE_END_RVA != 0x08f6c000u ||
+            FG_RT_CAVE_CAPACITY != 0x2d00u ||
+            !fg_rt_blob_fits(sizeof(blob)) ||
+            !fg_rt_blob_fits(4524u) ||
+            fg_rt_blob_fits(0u) ||
+            fg_rt_blob_fits((size_t)FG_RT_CAVE_CAPACITY + 1u)) {
+            fprintf(stderr, "NativeFG dynamic cave size/bounds validation failed\\n");
+            return 1;
+        }
+        for (i = 0; i < sizeof(cave); i++)
+            cave[i] = (i & 1u) ? 0xccu : 0x00u;
+        for (i = 0; i < sizeof(blob); i++)
+            blob[i] = (uint8_t)(i * 37u + 11u);
+        memcpy(cave, blob, sizeof(blob));
+        if (fg_rt_cave_status(cave, blob, sizeof(blob)) != 1) {
+            fprintf(stderr, "NativeFG installed-blob readback validation failed\\n");
+            return 1;
+        }
+        cave[sizeof(blob) + 7u] = 0x90u;
+        if (fg_rt_cave_status(cave, blob, sizeof(blob)) != 1) {
+            fprintf(stderr, "NativeFG NOP-padding validation failed\\n");
+            return 1;
+        }
+        cave[sizeof(blob) + 7u] = 0x55u;
+        if (fg_rt_cave_status(cave, blob, sizeof(blob)) != -1) {
+            fprintf(stderr, "NativeFG non-padding guard validation failed\\n");
+            return 1;
+        }
+        memset(cave, 0, sizeof(cave));
+        if (fg_rt_cave_status(cave, blob, sizeof(blob)) != 0) {
+            fprintf(stderr, "NativeFG clean-cave preflight validation failed\\n");
+            return 1;
+        }
+    }
+
+    /* NativeFG must not be advertised from the request flag alone. */
+    {
+        char flags[256];
+        g_fg_probe = 1u;
+        g_fg_runtime_verified = 0;
+        format_opt_flags(flags, sizeof(flags));
+        if (strstr(flags, "NativeFG")) {
+            fprintf(stderr, "NativeFG status appeared before verified installation\\n");
+            return 1;
+        }
+        g_fg_runtime_verified = 1;
+        format_opt_flags(flags, sizeof(flags));
+        if (!strstr(flags, "NativeFG")) {
+            fprintf(stderr, "NativeFG status missing after verified installation\\n");
+            return 1;
+        }
+        g_fg_runtime_verified = 0;
+        g_fg_probe = DEFAULT_FG_PROBE;
+    }
+
+    puts("Patch catalog OK: Weather, camera/startup, Water FFT, SSAO, SSSR, ParticleDensity, SoftShadow/LOD writers, and NativeFG cave/status guards.");
     return 0;
 }

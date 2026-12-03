@@ -35,12 +35,14 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#include "fg_runtime.h"
 
 #ifndef HOST_TEST
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include "ptwalk.h"
+#include "fg_runtime_blob.h"
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 #include <ps5/mdbg.h>
@@ -61,7 +63,6 @@ static const char *const WANT_TITLE_IDS[] = {
 #define DEFAULT_FPS         60u
 #define MIN_FPS             0u
 #define MAX_FPS             120u
-#define DEFAULT_FWTIMER_FLOOR_MODE 0u
 
 /* Internal TAA2U (PS5) / PSSR (PS5 Pro) render resolution % of output.
  * 0 = stock (untouched), 25..100 = custom percent (default 50 = 1080p on 4K; <50 experimental). */
@@ -170,6 +171,7 @@ static const uint32_t POOL_RVAS[10] = {
 #define DEFAULT_PARTICLE_DENSITY_PCT 0u
 #define MIN_PARTICLE_DENSITY_PCT 25u
 #define MAX_PARTICLE_DENSITY_PCT 100u
+#define DEFAULT_FG_PROBE 0u
 
 /* RVAs relative to eboot.bin map base (vaddr 0x0 in ELF PHDR 0). */
 #define SITE1_RVA       0x3f73e51u /* mov eax, dword ptr [rbx + 0xe1c]  (6 bytes)  */
@@ -627,13 +629,6 @@ static uint32_t g_target_fps = DEFAULT_FPS;
 
 /* fps=0 preserves only the game's native FPS cap; fwTimer is independent. */
 static int fps_stock_mode(void) { return g_target_fps == 0u; }
-static uint32_t g_fwtimer_floor_mode = DEFAULT_FWTIMER_FLOOR_MODE;
-static uint32_t fwtimer_floor_bits(void) {
-    return g_fwtimer_floor_mode == 30u ? 0x3d088889u : 0x39aec33eu;
-}
-static uint32_t fwtimer_timestep_divisor(void) {
-    return g_fwtimer_floor_mode == 30u ? 30u : 3000u;
-}
 static uint32_t g_res_pct = DEFAULT_RES_PCT;
 static uint32_t g_refresh_hz = DEFAULT_REFRESH_HZ;
 static uint32_t g_site1_swapchain_cadence_120 = DEFAULT_SITE1_SWAPCHAIN_CADENCE_120;
@@ -663,6 +658,10 @@ static uint32_t g_base_highres = DEFAULT_BASE_HIGHRES;
 static float g_scale;            /* final render scale (width and height aligned to multiples of four) */
 static uint32_t g_res_w, g_res_h;  /* resulting internal resolution */
 static uint32_t g_heap_pages;      /* 0 = leave the heap stock */
+static uint32_t g_fg_probe = DEFAULT_FG_PROBE;
+static int g_fg_pool_reserved;
+static int g_fg_runtime_verified; /* only true after blob + every required hook reads back */
+static int g_fg_hook_rollback_failed; /* fatal: leave GTAVI stopped if hook restoration cannot be verified */
 
 static unsigned long elapsed_ms(void) {
     struct timespec t;
@@ -765,7 +764,7 @@ static void load_settings(void) {
     int saw_low_sssr = 0;
     int saw_particle_density_pct = 0;
     int saw_base_highres = 0;
-    int saw_fwtimer_floor_mode = 0;
+    int saw_fg_probe = 0;
     FILE *f;
 
     g_pro_highres = DEFAULT_PRO_HIGHRES;
@@ -795,7 +794,7 @@ static void load_settings(void) {
     g_low_sssr = DEFAULT_LOW_SSSR;
     g_particle_density_pct = DEFAULT_PARTICLE_DENSITY_PCT;
     g_base_highres = DEFAULT_BASE_HIGHRES;
-    g_fwtimer_floor_mode = DEFAULT_FWTIMER_FLOOR_MODE;
+    g_fg_probe = DEFAULT_FG_PROBE;
 
     f = fopen(CONF_PATH, "r");
     if (!f) {
@@ -803,9 +802,6 @@ static void load_settings(void) {
         if (f) {
             fprintf(f, "# GTAVI Unlock FPS runtime patcher settings\n"
                        "# fps: 0 = stock native FPS cap; 30..120 = target FPS cap (independent of fwTimer).\n"
-                       "# fwtimer_floor_mode: 0 = established 1/3000s mode; 30 = experimental 1/30s (33.333 ms) timestep floor.\n"
-                       "#   On 60 Hz output: 30 = 30 FPS, 31..120 = up to 60 FPS.\n"
-                       "#   With forced 120 Hz + refresh_hz=120: 30, 40, 60, or 120 FPS hardware locks.\n"
                        "# res_pct: internal TAA2U (PS5) / PSSR (PS5 Pro) resolution %% of output:\n"
                        "#   0 = stock, 50 = 1080p (default), 55/60 = middle ground, 25..49 = experimental\n"
                        "# refresh_hz: 60 = stock (default), 120 = use when forcing 120 Hz via PS Patch System\n"
@@ -834,7 +830,6 @@ static void load_settings(void) {
                        "# particle_density_pct: 0 = stock, 25..100 = ParticleDensity percentage (PPSA38500 01.002.001)\n"
                        "# base_highres: 0 = off, 1 = dynamic Base PS5 heap expansion selected by res_pct (experimental)\n"
                        "fps=%u\n"
-                       "fwtimer_floor_mode=%u\n"
                        "res_pct=%u\n"
                        "refresh_hz=%u\n"
                        "site1_swapchain_cadence_120=%u\n"
@@ -860,8 +855,10 @@ static void load_settings(void) {
                        "low_ssao=%u\n"
                        "low_sssr=%u\n"
                        "particle_density_pct=%u\n"
-                       "base_highres=%u\n",
-                       DEFAULT_FPS, DEFAULT_FWTIMER_FLOOR_MODE, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
+                       "base_highres=%u\n"
+                       "# fg_probe: 0 = off (default), 1 = experimental native PS5 GPU frame generation (30->60 / 40->80)\n"
+                       "fg_probe=%u\n",
+                       DEFAULT_FPS, DEFAULT_RES_PCT, DEFAULT_REFRESH_HZ,
                        DEFAULT_SITE1_SWAPCHAIN_CADENCE_120, DEFAULT_WEATHER_FIX,
                        DEFAULT_SKIP_INTRO, DEFAULT_FIRST_PERSON,
                        DEFAULT_NO_VIGNETTE, DEFAULT_NO_DEPTH_OF_FIELD, DEFAULT_NO_LENS_FLARE,
@@ -870,7 +867,7 @@ static void load_settings(void) {
                        DEFAULT_MOTION_BLUR, DEFAULT_LOW_SHADOWS, DEFAULT_LOW_REFLECTIONS,
                        DEFAULT_LOW_VOLUMETRIC, DEFAULT_LOD_SCALE, DEFAULT_LOW_BVH,
                        DEFAULT_LOW_WATER, DEFAULT_LOW_SSAO, DEFAULT_LOW_SSSR,
-                       DEFAULT_PARTICLE_DENSITY_PCT, DEFAULT_BASE_HIGHRES);
+                       DEFAULT_PARTICLE_DENSITY_PCT, DEFAULT_BASE_HIGHRES, DEFAULT_FG_PROBE);
             fclose(f);
             logmsg("INFO", "wrote default settings to %s", CONF_PATH);
         }
@@ -888,10 +885,6 @@ static void load_settings(void) {
             } else {
                 logmsg("WARN", "ignoring fps=%d (must be 0 or 30..%u)", v, MAX_FPS);
             }
-        } else if (!strncmp(line, "fwtimer_floor_mode", 18)) {
-            saw_fwtimer_floor_mode = 1;
-            if (v == 0 || v == 30) g_fwtimer_floor_mode = (uint32_t)v;
-            else logmsg("WARN", "ignoring fwtimer_floor_mode=%d (must be 0 or 30)", v);
         } else if (!strncmp(line, "res_pct", 7)) {
             saw_res_pct = 1;
             if (v == 0 || (v >= (int)MIN_RES_PCT && v <= (int)MAX_RES_PCT)) {
@@ -1020,6 +1013,10 @@ static void load_settings(void) {
             } else {
                 logmsg("WARN", "ignoring base_highres=%d (must be 0 or 1)", v);
             }
+        } else if (!strncmp(line, "fg_probe", 8)) {
+            saw_fg_probe = 1;
+            if (v == 0 || v == 1) g_fg_probe = (uint32_t)v;
+            else logmsg("WARN", "ignoring fg_probe=%d (must be 0 or 1)", v);
         } else if (!strncmp(line, "daemon", 6)) {
             saw_daemon = 1;
             if (v == 0 || v == 1) {
@@ -1040,7 +1037,7 @@ static void load_settings(void) {
         !saw_motion_blur || !saw_low_reflections ||
         !saw_low_volumetric || !saw_lod_scale || !saw_low_bvh ||
         !saw_low_water || !saw_low_ssao || !saw_low_sssr ||
-        !saw_particle_density_pct || !saw_base_highres || !saw_fwtimer_floor_mode) {
+        !saw_particle_density_pct || !saw_base_highres || !saw_fg_probe) {
         f = fopen(CONF_PATH, "a");
         if (f) {
             if (!saw_pro_highres) {
@@ -1180,10 +1177,10 @@ static void load_settings(void) {
                            "base_highres=%u\n", DEFAULT_BASE_HIGHRES);
                 logmsg("INFO", "appended default base_highres=%u to %s", DEFAULT_BASE_HIGHRES, CONF_PATH);
             }
-            if (!saw_fwtimer_floor_mode) {
-                fprintf(f, "# fwtimer_floor_mode: 0 = established 1/3000s mode; 30 = experimental 1/30s (33.333 ms) timestep floor\n"
-                           "fwtimer_floor_mode=%u\n", DEFAULT_FWTIMER_FLOOR_MODE);
-                logmsg("INFO", "appended default fwtimer_floor_mode=%u to %s", DEFAULT_FWTIMER_FLOOR_MODE, CONF_PATH);
+            if (!saw_fg_probe) {
+                fprintf(f, "# fg_probe: 0 = off (default), 1 = experimental native PS5 GPU frame generation (30->60 / 40->80)\n"
+                           "fg_probe=%u\n", DEFAULT_FG_PROBE);
+                logmsg("INFO", "appended default fg_probe=%u to %s", DEFAULT_FG_PROBE, CONF_PATH);
             }
             fclose(f);
         }
@@ -1587,17 +1584,16 @@ static void update_live_globals(uint32_t pid, uint64_t base) {
     }
 
     /* fwTimer timestep floor is controlled independently from the FPS cap. */
-    put32le(floor_buf, fwtimer_floor_bits());
+    put32le(floor_buf, 0x39aec33eu);
     if (!proc_write(pid, base + G_MIN_FRAME_SEC_RVA, floor_buf, 4) &&
         !proc_write(pid, base + G_TARGET_FRAME_SEC_RVA, floor_buf, 4)) {
-        logmsg("OK", "updated fwTimer min/target frame floor to %s",
-               g_fwtimer_floor_mode == 30u ? "1/30s (33.333 ms) experimental cadence" : "1/3000s (1.0x speed)");
+        logmsg("OK", "updated fwTimer min/target frame floor to 1/3000s (1.0x speed)");
     } else {
         logmsg("WARN", "could not update fwTimer floor globals");
     }
 
     if (fps_stock_mode()) {
-        logmsg("INFO", "fps=0: native FPS cap retained; fwTimer floor mode %u applied independently", g_fwtimer_floor_mode);
+        logmsg("INFO", "fps=0: native FPS cap retained; upstream fwTimer floor remains 1/3000s");
         return;
     }
     want_us = 1000000u / g_target_fps;
@@ -1824,6 +1820,8 @@ static void format_opt_flags(char *buf, size_t sz) {
         len += (size_t)snprintf(buf + len, sz - len, ", LowVol");
     if (g_base_highres)
         len += (size_t)snprintf(buf + len, sz - len, ", BaseHR");
+    if (g_fg_runtime_verified)
+        len += (size_t)snprintf(buf + len, sz - len, ", NativeFG");
 }
 
 /* Transient heap pages needed for a w x h internal resolution at 4K output, from two
@@ -1938,7 +1936,7 @@ static void build_patches(struct patch_bundle *b) {
     b->timestep.len = TIMESTEP_LEN;
     b->timestep.ctx = TIMESTEP_CTX;
     b->timestep.patch[0] = 0xb8;
-    put32le(b->timestep.patch + 1, fwtimer_timestep_divisor());
+    put32le(b->timestep.patch + 1, 3000u);
     b->timestep.patch[5] = 0x90;
 
     b->timestep2.name = "fwtimer_floor2";
@@ -2269,6 +2267,14 @@ static void build_patches(struct patch_bundle *b) {
     memset(b->motion_blur[1].patch + 2, 0x90, 4);
 }
 
+static uint64_t main_pool_after_reservations(uint64_t heap_extra, int reserve_fg) {
+    uint64_t heap_rounded = (heap_extra + 0x1fffffu) & ~(uint64_t)0x1fffffu;
+    uint64_t fg_extra = reserve_fg ? FG_RT_POOL_RESERVE : 0u;
+    if (heap_rounded > POOL_STOCK || fg_extra > POOL_STOCK - heap_rounded)
+        return 0u;
+    return POOL_STOCK - heap_rounded - fg_extra;
+}
+
 static int verify_main_pool(uint32_t pid, uint64_t base, const char *tag) {
     uint8_t q[8];
     unsigned i;
@@ -2299,6 +2305,20 @@ static int write_main_pool(uint32_t pid, uint64_t base, uint64_t pool_new, const
     return 1;
 }
 
+static int apply_fg_pool_reservation(uint32_t pid, uint64_t base) {
+    uint64_t pool_new = main_pool_after_reservations(0u, 1);
+    if (!pool_new || !verify_main_pool(pid, base, "fg_rt") ||
+        !write_main_pool(pid, base, pool_new, "fg_rt")) {
+        logmsg("WARN", "fg_rt: standalone 32 MB main-pool reservation failed");
+        return 0;
+    }
+    logmsg("OK", "fg_rt: main pool reserved 32 MB: %llu -> %llu MB (final=%llu MB)",
+           (unsigned long long)(POOL_STOCK >> 20),
+           (unsigned long long)(pool_new >> 20),
+           (unsigned long long)(pool_new >> 20));
+    return 1;
+}
+
 /* Raise the transient render heap and shrink the main pool by the same amount.
  * Must run before GTAVI creates the heap (process frozen right after it appears).
  * Returns 1 if the heap is (now) large enough for g_res_w x g_res_h, 0 otherwise. */
@@ -2315,9 +2335,9 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
     memcpy(&heap_now, q, 8);
     if (heap_now) {
-        logmsg("WARN", "render heap already created (%llu pages): too late to enlarge it",
+        logmsg("WARN", "render heap already created (%llu pages): too late to verify the combined heap/main-pool reservation",
                (unsigned long long)heap_now);
-        return heap_now >= g_heap_pages;
+        return 0;
     }
     if (proc_read(pid, base + HEAP_PAGES_RVA, cur, 9) || memcmp(cur, heap_stock, 9)) {
         logmsg("WARN", "heap size site does not match the supported build");
@@ -2357,7 +2377,11 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
     }
 
     extra = (uint64_t)(g_heap_pages - HEAP_PAGES_STOCK) * 0x10000u + (relocate ? HEAP2_ADD : 0u);
-    pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
+    pool_new = main_pool_after_reservations(extra, g_fg_probe != 0u);
+    if (!pool_new) {
+        logmsg("WARN", "pro_highres: combined heap + fg_rt reservation exceeds main pool");
+        return 0;
+    }
     /* Order keeps every partial failure safe: shrink pool first, grow heaps last. */
     if (!write_main_pool(pid, base, pool_new, "pro_highres"))
         return 0; /* heap left stock: the game still boots at stock size */
@@ -2387,9 +2411,10 @@ static int apply_highres_heap(uint32_t pid, uint64_t base) {
         logmsg("WARN", "heap size write failed");
         return 0;
     }
-    logmsg("OK", "render heap %u -> %u MB, main pool %llu -> %llu MB",
+    logmsg("OK", "render heap %u -> %u MB, main pool %llu -> %llu MB (fg_rt reserve=%u MB, final=%llu MB)",
            HEAP_PAGES_STOCK / 16u, g_heap_pages / 16u,
-           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20));
+           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20),
+           g_fg_probe ? (unsigned)(FG_RT_POOL_RESERVE >> 20) : 0u, (unsigned long long)(pool_new >> 20));
     return 1;
 }
 
@@ -2411,9 +2436,9 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
     memcpy(&heap_now, q, 8);
     if (heap_now) {
-        logmsg("WARN", "base_highres: render heap already created (%llu pages): too late",
+        logmsg("WARN", "base_highres: render heap already created (%llu pages): too late to verify the combined heap/main-pool reservation",
                (unsigned long long)heap_now);
-        return heap_now >= target_pages;
+        return 0;
     }
     if (proc_read(pid, base + HEAP_PAGES_RVA, cur, 9) || memcmp(cur, heap_stock, 9)) {
         logmsg("WARN", "base_highres: heap size site does not match the supported build");
@@ -2430,7 +2455,11 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         return 0;
 
     extra = (uint64_t)(target_pages - BASE_HEAP_PAGES_STOCK) * 0x10000u + heap2_add;
-    pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
+    pool_new = main_pool_after_reservations(extra, g_fg_probe != 0u);
+    if (!pool_new) {
+        logmsg("WARN", "base_highres: combined heap + fg_rt reservation exceeds main pool");
+        return 0;
+    }
     /* Shrink pool first, grow heaps last so any partial failure stays safe. */
     if (!write_main_pool(pid, base, pool_new, "base_highres"))
         return 0;
@@ -2447,15 +2476,18 @@ static int apply_base_highres_heap(uint32_t pid, uint64_t base) {
         logmsg("WARN", "base_highres: base transient heap write failed");
         return 0;
     }
-    logmsg("OK", "base_highres: transient %u -> %u MB, heap 2 %llu -> %llu MB, main pool %llu -> %llu MB",
+    logmsg("OK", "base_highres: transient %u -> %u MB, heap 2 %llu -> %llu MB, main pool %llu -> %llu MB (fg_rt reserve=%u MB, final=%llu MB)",
            BASE_HEAP_PAGES_STOCK / 16u, target_pages / 16u,
            (unsigned long long)(BASE_HEAP2_STOCK >> 20), (unsigned long long)(h2 >> 20),
-           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20));
+           (unsigned long long)(POOL_STOCK >> 20), (unsigned long long)(pool_new >> 20),
+           g_fg_probe ? 32u : 0u, (unsigned long long)(pool_new >> 20));
     return 1;
 }
 
+#include "fg_integration.inc"
+
 static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_open,
-                               struct patch_bundle *b) {
+                               int *frozen, struct patch_bundle *b) {
     uint64_t base = 0;
     int already1 = 0, already2 = 0, already_ts = 0, already_ts2 = 0;
     int taa2u_applied = 0, taa2u_alr = 0;
@@ -2467,10 +2499,12 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     int low_refl_alr = 0, low_vol_alr = 0, lod_alr = 0, low_bvh_alr = 0, mb_alr = 0;
     int low_water_alr = 0, low_ssao_alr = 0;
     int low_sssr_alr = 0, particle_density_alr = 0;
+    int fg_probe_alr = 0, fg_probe_hooked = 0;
     unsigned long found_ms = elapsed_ms();
     char flags[256];
     int match;
 
+    g_fg_hook_rollback_failed = 0;
     logmsg("OK", "found %s pid %u%s, verifying eboot...", titleid, pid,
            already_open ? " (already open)" : "");
 
@@ -2487,18 +2521,37 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     logmsg("OK", "GTAVI verified: %s pid %u base 0x%llx", titleid, pid,
            (unsigned long long)base);
 
-    if (g_heap_pages && !apply_highres_heap(pid, base)) {
-        /* Heap could not be enlarged: fall back to the largest mod-4 size below stock. */
-        g_res_pct = 66u;
-        g_pro_highres = 0u;
-        build_patches(b);
-        notify("high-res heap not applied; using %ux%u. Start GTAVI after this payload.",
-               g_res_w, g_res_h);
-    } else if (g_base_highres) {
+    {
+        int highres_pool_handled = 0;
+        int heap_pool_ready = 0;
+        g_fg_pool_reserved = 0;
         if (g_heap_pages) {
-            logmsg("WARN", "base_highres ignored because pro_highres heap expansion is active");
-        } else if (!apply_base_highres_heap(pid, base)) {
-            logmsg("WARN", "base_highres heap expansion not applied; continuing with stock heap");
+            highres_pool_handled = 1;
+            heap_pool_ready = apply_highres_heap(pid, base);
+            if (!heap_pool_ready) {
+                /* Heap could not be enlarged: fall back to the largest mod-4 size below stock. */
+                g_res_pct = 66u;
+                g_pro_highres = 0u;
+                build_patches(b);
+                notify("high-res heap not applied; using %ux%u. Start GTAVI after this payload.",
+                       g_res_w, g_res_h);
+            }
+            if (g_base_highres)
+                logmsg("WARN", "base_highres ignored because pro_highres heap expansion is active");
+        } else if (g_base_highres) {
+            highres_pool_handled = 1;
+            heap_pool_ready = apply_base_highres_heap(pid, base);
+            if (!heap_pool_ready)
+                logmsg("WARN", "base_highres heap expansion not applied; continuing with stock heap");
+        }
+        if (g_fg_probe) {
+            if (!highres_pool_handled)
+                heap_pool_ready = apply_fg_pool_reservation(pid, base);
+            g_fg_pool_reserved = heap_pool_ready;
+            if (g_fg_pool_reserved)
+                logmsg("OK", "fg_rt: 32 MB pool reservation verified as part of the selected heap/pool plan");
+            else
+                logmsg("WARN", "fg_rt: pool reservation not verified; runtime installation will be skipped");
         }
     }
     if (g_res_pct > 0)
@@ -2640,7 +2693,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         return EXIT_WRITE_FAIL;
     }
     if (fps_stock_mode())
-        logmsg("INFO", "fps=0: skipping FPS-cap writers; fwTimer mode %u remains independent", g_fwtimer_floor_mode);
+        logmsg("INFO", "fps=0: skipping FPS-cap writers; upstream fwTimer floor patches remain active");
 
     if (g_site1_swapchain_cadence_120) {
         if (verify_site(pid, base, &b->site1_swapchain_cadence_120) != 1) {
@@ -2680,8 +2733,44 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     }
 
+    g_fg_runtime_verified = 0;
+    if (g_fg_probe) {
+        if (g_fg_pool_reserved) {
+            int fg_install_status = install_fg_runtime(pid, base, frozen, &fg_probe_alr);
+            if (fg_install_status < 0) {
+                g_fg_hook_rollback_failed = 1;
+                fg_probe_hooked = 0;
+            } else {
+                fg_probe_hooked = fg_install_status;
+            }
+        } else {
+            logmsg("WARN", "fg_rt: skipped because the combined main-pool reservation was not verified");
+        }
+    }
+    if (g_fg_hook_rollback_failed) {
+        notify("NativeFG hook state could not be made safe. GTAVI is being left stopped; close the game from the PS5 menu.");
+        return EXIT_WRITE_FAIL;
+    }
+
     update_live_globals(pid, base);
     logmsg("OK", "all patches applied in %lu ms", elapsed_ms() - found_ms);
+
+#ifndef HOST_TEST
+    if (*frozen) {
+        if (kill((pid_t)pid, SIGCONT))
+            logmsg("WARN", "SIGCONT to pid %u failed before FG upscaler hooks", pid);
+        *frozen = 0;
+    }
+#endif
+    if (fg_probe_hooked) {
+        if (hook_fg_rt_upscalers(pid, base)) {
+            g_fg_runtime_verified = 1;
+            logmsg("OK", "NativeFG verified: upstream runtime, VideoOut hooks and TAA2U/PSSR upscaler hooks");
+        } else {
+            fg_probe_hooked = 0;
+            logmsg("WARN", "NativeFG disabled for this session: one or more upscaler hooks did not verify");
+        }
+    }
 
     format_opt_flags(flags, sizeof(flags));
     if (fps_stock_mode()) {
@@ -2705,13 +2794,16 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_particle_density_pct || particle_density_alr) &&
         (!g_low_volumetric || low_vol_alr) &&
         (!g_lod_scale || lod_alr) && (!g_low_bvh || low_bvh_alr) &&
-        (g_motion_blur || mb_alr) && !g_heap_pages && !g_base_highres) {
+        (g_motion_blur || mb_alr) && (!g_fg_probe || (fg_probe_alr && g_fg_runtime_verified)) && !g_heap_pages && !g_base_highres) {
         notify("already active (Res %u%%%s).", g_res_pct, flags);
     } else if (taa2u_applied) {
         notify("FPS Unlocked, Res %u%%%s", g_res_pct, flags);
     } else {
         notify("FPS Unlocked%s", flags);
     }
+
+    if (fg_probe_hooked)
+        wait_and_dump_fg_runtime(pid, base);
 
     return EXIT_OK;
 }
@@ -2727,7 +2819,7 @@ static int need_early_freeze(void) {
            g_low_reflections != 0 || g_low_water != 0 || g_low_ssao != 0 ||
            g_low_sssr != 0 || g_particle_density_pct != 0 ||
            g_low_volumetric != 0 || g_lod_scale != 0 ||
-           g_low_bvh != 0 || g_motion_blur == 0 || g_fwtimer_floor_mode == 30u;
+           g_low_bvh != 0 || g_motion_blur == 0 || g_fg_probe != 0;
 }
 
 int main(void) {
@@ -2752,11 +2844,12 @@ int main(void) {
     }
     log_open();
     load_settings();
-    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, fwtimer_floor_mode=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, skip_intro=%u, first_person=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
-           TOOL_VERSION, g_target_fps, g_fwtimer_floor_mode, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix, g_skip_intro, g_first_person,
+    logmsg("INFO", "gtavi-unlockfps v%s started (fps=%u, res_pct=%u%%, refresh_hz=%u, site1_swapchain_cadence_120=%u, weather_fix=%u, skip_intro=%u, first_person=%u, output_res=%u, pro_rt_half=%u, pro_highres=%u, close_fix=%u, pro_taa2u=%u, low_shadows=%u, low_volumetric=%u, base_highres=%u, daemon=%u)",
+           TOOL_VERSION, g_target_fps, g_res_pct, g_refresh_hz, g_site1_swapchain_cadence_120, g_weather_fix, g_skip_intro, g_first_person,
            g_output_res, g_pro_rt_half,
            g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
            g_base_highres, g_daemon);
+    logmsg("INFO", "native frame generation: fg_probe=%u", g_fg_probe);
     logmsg("INFO", "performance candidates: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u, low_sssr=%u, particle_density_pct=%u",
            g_low_shadows, g_low_reflections, g_low_water, g_low_ssao, g_low_sssr, g_particle_density_pct);
     logmsg("INFO", "startup/camera/visual settings: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
@@ -2841,6 +2934,7 @@ int main(void) {
            g_output_res, g_pro_rt_half,
                        g_pro_highres, g_close_fix, g_pro_taa2u, g_low_shadows, g_low_volumetric,
                        g_base_highres, g_daemon);
+                logmsg("INFO", "native frame generation reloaded: fg_probe=%u", g_fg_probe);
                 logmsg("INFO", "performance candidates reloaded: low_shadows=%u, low_reflections=%u, low_water=%u, low_ssao=%u, low_sssr=%u, particle_density_pct=%u",
                        g_low_shadows, g_low_reflections, g_low_water, g_low_ssao, g_low_sssr, g_particle_density_pct);
                 logmsg("INFO", "startup/camera/visual settings reloaded: weather_fix=%u, skip_intro=%u, first_person=%u, no_vignette=%u, no_depth_of_field=%u, no_lens_flare=%u",
@@ -2855,7 +2949,11 @@ int main(void) {
             if (freeze_req)
                 logmsg(frozen ? "OK" : "WARN", "GTAVI pid %u %s", pid,
                        frozen ? "frozen for early boot patches" : "could not be frozen");
-            rc = patch_gtavi_session(pid, titleid, first_session && poll == 0, &patches);
+            rc = patch_gtavi_session(pid, titleid, first_session && poll == 0, &frozen, &patches);
+            if (g_fg_hook_rollback_failed) {
+                logmsg("ERROR", "NativeFG hook recovery could not be verified; pid %u remains stopped to prevent execution through a partial hook set", pid);
+                return finish(EXIT_WRITE_FAIL);
+            }
 #ifndef HOST_TEST
             if (frozen && kill((pid_t)pid, SIGCONT))
                 logmsg("WARN", "SIGCONT to pid %u failed", pid);
