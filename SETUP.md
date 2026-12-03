@@ -86,7 +86,6 @@ NativeFG does not modify game files on disk. A successful payload load or hook i
 
 ---
 
-## 2. PS5 Pro Options
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
