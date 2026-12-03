@@ -368,6 +368,14 @@ static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
            ctx.game_flip_rate, (unsigned)ctx.test_flip_rc, ctx.saw_buf2,
            (unsigned)ctx.pace_thr_rc, (unsigned)ctx.gpu_rc1,
            ctx.fg_flip_cnt, ctx.fg_skip_cnt, ctx.gpu_done_seq, ctx.pending_seq);
+    logmsg("INFO", "fg_rt: skip_reason ring=%u no_base=%u gpu_fence=%u no_vo=%u velocity=%u min_gap=%u flip_status=%u late=%u queue=%u submit_rc=%u agc_submit=%u",
+           ctx.skip_ring_fence, ctx.skip_no_base_ts, ctx.skip_gpu_fence,
+           ctx.skip_no_videoout, ctx.skip_velocity, ctx.skip_min_gap,
+           ctx.skip_flip_status, ctx.skip_late, ctx.skip_queue, ctx.skip_submit_rc,
+           ctx.skip_agc_submit);
+    logmsg("INFO", "fg_rt: pacer_last seq=%u fence=%u pending=%u curBuf=%d late=%u flip_st_rc=%d",
+           ctx.last_pacer_seq, ctx.last_pacer_fence, ctx.last_pacer_pending,
+           ctx.last_pacer_cur_buf, ctx.last_pacer_late, ctx.last_pacer_flip_st_rc);
     if (ctx.fg_buf_va) {
         uint32_t vel_td[8];
         memset(vel_td, 0, sizeof(vel_td));
