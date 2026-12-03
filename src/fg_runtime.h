@@ -57,8 +57,8 @@ struct fg_rt_syms {
 };
 _Static_assert(sizeof(struct fg_rt_syms) == 1184, "fg_rt_syms must be 1184 bytes");
 
-/* Writable live telemetry & cross-thread state stored in eboot .bss (0xdc86900,
- * 256 bytes). Safe to be zero-initialized by crt0 on boot. */
+/* Writable live telemetry & cross-thread state stored in the reserved relocation region.
+ * 328 bytes; safe to be zero-initialized by the installer before hooks are enabled. */
 struct fg_rt_ctx {
     uint32_t flip_count;       /* +0x00 */
     uint32_t last_flip_mode;   /* +0x04 */
@@ -98,5 +98,22 @@ struct fg_rt_ctx {
     uint32_t saw_buf2;         /* +0xf8: count of FlipStatus polls with curBuf==2 */
     uint16_t swap_w;           /* +0xfc: actual registered swapchain width from RegisterBuffers2 */
     uint16_t swap_h;           /* +0xfe: actual registered swapchain height from RegisterBuffers2 */
+    uint32_t skip_ring_fence;  /* +0x100: producer skipped because prior GPU fence did not retire */
+    uint32_t skip_no_base_ts;  /* +0x104: no landed real-frame timestamp for a new FG job */
+    uint32_t skip_gpu_fence;   /* +0x108: generated-frame GPU fence missed presentation deadline */
+    uint32_t skip_no_videoout; /* +0x10c: VideoOut handle unavailable at presentation decision */
+    uint32_t skip_velocity;    /* +0x110: velocity descriptor dimensions rejected */
+    uint32_t skip_min_gap;     /* +0x114: minimum interval between generated flips not met */
+    uint32_t skip_flip_status; /* +0x118: final GetFlipStatus call failed */
+    uint32_t skip_late;        /* +0x11c: real frame N already landed */
+    uint32_t skip_queue;       /* +0x120: VideoOut pending queue exceeded allowed depth */
+    uint32_t skip_submit_rc;   /* +0x124: SubmitFlip(buf[2]) returned an error */
+    uint32_t last_pacer_pending;   /* +0x128: upper 32 bits of final FlipStatus[6] */
+    int32_t  last_pacer_cur_buf;   /* +0x12c: low 32 bits of final FlipStatus[7] */
+    uint32_t last_pacer_late;      /* +0x130: final late-frame guard result */
+    int32_t  last_pacer_flip_st_rc;/* +0x134: final GetFlipStatus return code */
+    uint32_t last_pacer_fence;     /* +0x138: GPU fence value at presentation decision */
+    uint32_t last_pacer_seq;       /* +0x13c: FG sequence at presentation decision */
+    uint32_t skip_agc_submit;      /* +0x140: AGC async compute submission returned an error */
 };
-_Static_assert(sizeof(struct fg_rt_ctx) == 256, "fg_rt_ctx must be 256 bytes");
+_Static_assert(sizeof(struct fg_rt_ctx) == 328, "fg_rt_ctx must be 328 bytes");
