@@ -117,16 +117,43 @@ pro_highres=1
 
 ---
 
-## Independent FPS Cap and fwTimer Mode
+## Independent FPS Cap and fwTimer Behavior
 
-`fps` controls only the game's FPS cap. Set `fps=0` to retain the native FPS cap. The separate `fwtimer_floor_mode` controls the fwTimer timestep:
+`fps` controls the game's FPS cap. Set `fps=0` to retain the game's native FPS cap:
 
 ```ini
 fps=0
-fwtimer_floor_mode=30
 ```
 
-This combination keeps the native FPS cap while applying the experimental `1/30 s` (`33.333 ms`) fwTimer floor. `fwtimer_floor_mode=0` retains the established `1/3000 s` path. The two settings can be selected independently; `fps=0` no longer disables the fwTimer patches or live timer-global writes.
+The fwTimer patch is independent of this setting. The payload still applies its established `1/3000 s` timestep floor and updates the live timer globals when the guarded code sites match. There is no `fwtimer_floor_mode` configuration option in the current build; do not add one. Setting `fps=0` does not disable the fwTimer patches or live timer-global writes.
+
+## Native Frame Generation (Experimental)
+
+NativeFG is an opt-in experimental PS5 GPU frame-generation path. It is disabled by default:
+
+```ini
+fg_probe=0
+```
+
+For a deliberate NativeFG test, set:
+
+```ini
+fps=30
+fg_probe=1
+```
+
+The implementation also targets a 40 FPS base mode for 40→80 generation. These are intended operating targets, not guaranteed output rates or a promise of stable 60/80 FPS in every scene. Keep the existing FPS and resolution settings appropriate for the base frame rate; do not treat frame generation as a replacement for the game's own rendering workload.
+
+NativeFG uses game motion-vector data, a custom PS5 Oberon GPU compute shader, a third VideoOut buffer, GPU completion fencing, and paced presentation with queue-aware recovery. The current path supports 4K (3840×2160), 1440p (2560×1440), and 1080p (1920×1080) output paths. It allocates a 32 MB direct-memory output buffer and reserves 64 MB of main-pool headroom.
+
+**Important safeguards and limitations:**
+- NativeFG is experimental and disabled unless `fg_probe=1` is explicitly configured.
+- The required runtime, VideoOut, and TAA2U/PSSR upscaler hooks must verify before NativeFG is reported as active. A failed upscaler-hook verification disables NativeFG for that session.
+- If a partial hook installation cannot be restored to a verified safe state, the payload deliberately leaves GTAVI stopped. Close the game from the PS5 menu; do not attempt to continue that session.
+- The additional buffer and main-pool reservation consume resources. Avoid combining NativeFG with aggressive heap-expansion/high-resolution settings unless you are intentionally testing that combination.
+- The 30→60 and 40→80 figures describe target frame-generation modes, not measured or guaranteed performance. Validate stability and frame pacing in your own gameplay.
+
+To return to the normal non-generated path, set `fg_probe=0` and restart GTAVI.
 
 ## Approximate FPS Benchmarks
 
