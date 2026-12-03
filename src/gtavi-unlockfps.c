@@ -1177,7 +1177,6 @@ static void load_settings(void) {
                            "base_highres=%u\n", DEFAULT_BASE_HIGHRES);
                 logmsg("INFO", "appended default base_highres=%u to %s", DEFAULT_BASE_HIGHRES, CONF_PATH);
             }
-            }
             if (!saw_fg_probe) {
                 fprintf(f, "# fg_probe: 0 = off (default), 1 = experimental native PS5 GPU frame generation (30->60 / 40->80)\n"
                            "fg_probe=%u\n", DEFAULT_FG_PROBE);
