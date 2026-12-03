@@ -373,6 +373,11 @@ static void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base) {
            ctx.skip_no_videoout, ctx.skip_velocity, ctx.skip_min_gap,
            ctx.skip_flip_status, ctx.skip_late, ctx.skip_queue, ctx.skip_submit_rc,
            ctx.skip_agc_submit);
+    logmsg("INFO", "fg_rt: pacer_poll ok=%u err=%u buf2=%u buf01=%u other=%u",
+           ctx.pacer_poll_ok, ctx.pacer_poll_err, ctx.pacer_buf2,
+           ctx.pacer_buf01, ctx.pacer_buf_other);
+    logmsg("INFO", "fg_rt: fg_present confirmed=%u superseded=%u waiting=%u",
+           ctx.fg_present_confirmed, ctx.fg_present_superseded, ctx.fg_present_waiting);
     logmsg("INFO", "fg_rt: pacer_last seq=%u fence=%u pending=%u curBuf=%d late=%u flip_st_rc=%d",
            ctx.last_pacer_seq, ctx.last_pacer_fence, ctx.last_pacer_pending,
            ctx.last_pacer_cur_buf, ctx.last_pacer_late, ctx.last_pacer_flip_st_rc);
