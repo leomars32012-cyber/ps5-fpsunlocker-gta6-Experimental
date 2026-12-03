@@ -1,6 +1,6 @@
 # GTA VI FPS Unlocker (PS5)
 
-A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pro** consoles that unlocks the 30 FPS cap, fixes delta-time game speed above 30 FPS, and lets you customize the internal render resolution scale (`TAA2U` on base PS5, **PSSR** on PS5 Pro) in *Grand Theft Auto VI* directly in memory—without modifying any game files on disk or degrading graphics quality presets.
+A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** and **PS5 Pro** consoles. It provides an FPS-cap patch, a fixed `fwTimer` timestep, customizable `TAA2U` / **PSSR** render scaling, optional guarded graphics patches, and an experimental **Native Frame Generation** path—all applied in memory without modifying game files on disk.
 
 ## Requirements
 
@@ -23,7 +23,21 @@ A lightweight `.elf` runtime payload for jailbroken **PlayStation 5** & **PS5 Pr
 1. Load `GTAVI UnlockFPS_v1.22-exp5.elf` through your Payload Manager (PLDMGR / `elfldr`).
 2. A PS5 notification will appear confirming the payload is ready and waiting for GTAVI (`PPSA01547` / `PPSA29660` / `PPSA38500`) to launch *(up to 10 minutes in one-shot mode, or indefinitely when `daemon=1`)*.
 3. Start GTAVI *(load the payload **before** starting the game so `TAA2U` / `PSSR` scaling and optional buffer/RT settings apply before render targets are allocated)*.
-4. Once detected, the payload verifies the target code in memory, applies the patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
+4. Once detected, the payload verifies the target code in memory, applies the selected patches, confirms readback, and either exits automatically (`daemon=0`) or stays running in the background to re-patch future launches (`daemon=1`).
+
+## Native Frame Generation (experimental)
+
+The repository includes an optional **native PS5 GPU frame-generation** implementation. It is separate from external LSFG applications and is disabled by default.
+
+- **Enable:** set `fg_probe=1` in `/data/gtavi-unlockfps/fps.txt`. The default is `fg_probe=0`.
+- **Intended modes:** nominal **30 → 60 FPS** and **40 → 80 FPS**, selected from the game's VideoOut flip-rate mode. Actual output depends on the game's frame delivery, display mode, and GPU workload; these are targets, not guarantees.
+- **How it works:** hooks the game's `TAA2U` / `PSSR` execution and VideoOut buffer/flip path, reads the game's motion-vector data, and dispatches a custom PS5 Oberon (`gfx1013`) compute shader. The shader forward-warps the latest real frame by half a motion-vector step to create an intermediate presentation, with guards for static/UI regions and likely disocclusions.
+- **Presentation and recovery:** uses a third VideoOut buffer, GPU completion fencing, paced presentation, and queue-aware recovery checks to avoid submitting generated frames when the real-frame queue is too far behind.
+- **Output sizes:** the shader has paths for 4K (`3840×2160`), 1440p (`2560×1440`), and 1080p (`1920×1080`) output.
+- **Memory and timing:** enabling NativeFG adds a dedicated direct-memory allocation and a main-pool reservation. Load the payload before launching the game so the reservation and hooks can be installed before the relevant allocations and rendering work.
+- **Guards:** installation checks expected game/import state, requires a clean executable cave, and verifies writes and hooks by readback. If required upscaler hooks do not verify, NativeFG is disabled for that session. If hook recovery cannot be verified as safe, the payload deliberately leaves GTAVI stopped rather than allowing execution through a partial hook set.
+
+NativeFG is experimental and build-specific. Keep `fg_probe=0` unless you are intentionally testing it, and do not assume compatibility with a different GTA VI executable update. The payload does not modify the game's files on disk.
 
 ## Configuration
 
@@ -34,23 +48,23 @@ The v1.22-exp5 payload includes the following configurable controls. **Included 
 | Group | Options | Purpose |
 | --- | --- | --- |
 | **FPS & resolution** | `fps`, `res_pct`, `refresh_hz`, `output_res` | FPS target, internal render scale, 60/120 Hz timing, and optional 1440p/1080p output. |
+| **Native frame generation** | `fg_probe` | Experimental motion-vector-based PS5 GPU frame generation; disabled by default. |
 | **PS5 Pro** | `pro_highres`, `pro_rt_half`, `pro_taa2u` | Optional render-heap expansion, lower RT/GI quality tier, or TAA2U instead of PSSR. |
 | **Performance / graphics** | `motion_blur`, `low_shadows`, `low_reflections`, `low_water`, `low_ssao`, `low_sssr`, `particle_density_pct`, `low_volumetric`, `lod_scale`, `low_bvh` | Optional reductions to motion blur, shadow quality, reflection resolution, Water Wave FFT work, SSAO sample count, volumetric quality, draw distance, and RT BVH quality. |
 | **Base PS5 high resolution** | `base_highres` | Experimental heap expansion for higher internal resolution on base PS5. |
 | **Fork-specific / guarded** | `site1_swapchain_cadence_120`, `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, `no_lens_flare` | Experimental cadence override, story-aware weather restoration, intro skip, first-person camera toggle, and visual fixes. |
 | **Stability / runtime** | `close_fix`, `daemon` | Game-close error fix and one-shot or persistent background operation. |
 
-The normal defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`, `close_fix=1`, `motion_blur=1`, and `0` for the other optional tweaks. Therefore, weather restoration and the close-game fix are enabled by default; startup/camera patches, visual fixes, performance reductions, heap expansions, Pro alternatives, and the SITE1 override are opt-in.
+The defaults are `fps=60`, `res_pct=50`, `refresh_hz=60`, `weather_fix=1`, `close_fix=1`, `motion_blur=1`, and `fg_probe=0`; the other optional tweaks default to `0`. The weather restoration and close-game fix are enabled by default. Startup/camera patches, visual fixes, performance reductions, heap expansions, Pro alternatives, the SITE1 override, and NativeFG are opt-in. The `fwTimer` floor patch is independent of `fps` and is always applied when its guarded code sites match.
 
 **Version guards matter:** `weather_fix`, `skip_intro`, `first_person`, `no_vignette`, `no_depth_of_field`, and `no_lens_flare` are specifically guarded for `PPSA38500` AppVer `01.002.001`. Each group preflights its exact original bytes, verifies writes, and rolls back touched sites if a later write/readback fails. A mismatch causes the relevant group to be skipped; a setting is not a promise that a patch applies to another title or game build.
 
-See **[SETUP.md](SETUP.md)** for the complete v1.22-exp5 option reference and **[SETTINGS.md](SETTINGS.md)** for recommended presets.
+See **[SETUP.md](SETUP.md)** for additional configuration notes and **[SETTINGS.md](SETTINGS.md)** for recommended presets. This README documents the current `fg_probe` option and current `fwTimer` behavior.
 
 On first run, the payload creates `/data/gtavi-unlockfps/fps.txt`:
 
 ```ini
 fps=60
-fwtimer_floor_mode=0
 res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
@@ -77,14 +91,15 @@ low_volumetric=0
 lod_scale=0
 low_bvh=0
 base_highres=0
+fg_probe=0
 ```
 
 Edit over FTP without rebuilding (out-of-range values are logged and fall back to their defaults):
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap; nonzero values set the target framerate cap. fwTimer timing is controlled independently by `fwtimer_floor_mode`. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
-| **`fwtimer_floor_mode`** | `0` / `30` | `0` | Independent of `fps`: `0` keeps the established `1/3000 s` path; `30` applies the experimental `1/30 s` (`33.333 ms`) fwTimer floor. It can be combined with `fps=0`. |
+| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` keeps the game's native FPS cap; `30`–`120` sets the target cap. The payload independently patches the `fwTimer` minimum/target floor to `1/3000s` (`0x39aec33e`) when the guarded sites match, including when `fps=0`. On a **60 Hz** TV, `30` locks to 30 FPS and `60` unlocks up to 60 FPS. On a **120 Hz** TV with `refresh_hz=120`, `40` FPS and higher targets are available. |
+| **`fg_probe`** | `0` / `1` | `0` | *(Experimental)* Enables NativeFG: motion-vector-based GPU frame generation with a third VideoOut buffer and paced generated-frame presentation. Intended for 30→60 or 40→80 modes. Keep `0` unless testing NativeFG. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`site1_swapchain_cadence_120`** | `0` / `1` | `0` | Experimental independent SITE1 immediate override to `120` (`B8 78 00 00 00 90`). It is not equivalent to `refresh_hz=120`, does not force HDMI 120 Hz, and is not a complete 120 FPS unlock. Keep off unless specifically testing this site. |
@@ -144,8 +159,9 @@ Unlocking the 30 FPS cap (especially combined with a lower `res_pct`) removes th
 
 * Watches running `eboot.bin` processes strictly for `PPSA01547`, `PPSA29660`, and `PPSA38500` without touching memory of system apps or other titles.
 * Resolves the game's ASLR base address and verifies **64 bytes of surrounding context** at every patch site before writing (see [`src/gtavi-unlockfps.c`](src/gtavi-unlockfps.c) for exact RVAs).
-* **FPS Unlock & Delta-Time Speed Fix:** When `fps` is nonzero, patches both target FPS writer sites and lowers `fwTimer`'s minimum delta-time floor from `1/30s` to `1/3000s` (`0x39aec33e`) so gameplay runs at exact 1.0× speed at any framerate above 30 FPS.
-* **TAA2U & PSSR Render Resolution Scale:** Patches `TAA2U::Update()` (base PS5) and `PSSR::GetRenderDimensions()` (PS5 Pro). The selected internal width and height are aligned to multiples of four to avoid reflection-buffer edge artefacts at certain `res_pct` values.
+* **FPS cap and `fwTimer`:** When `fps` is nonzero, patches both target FPS writer sites. Independently, it patches the guarded `fwTimer` minimum/target floor to `1/3000s` (`0x39aec33e`) so game speed remains correct above 30 FPS. With `fps=0`, the native FPS cap is retained while the `fwTimer` patch remains active.
+* **TAA2U & PSSR Render Resolution Scale:** Patches the internal render-scale path for base PS5 (`TAA2U`) and PS5 Pro (`PSSR`). The selected internal width and height are aligned to multiples of four to avoid reflection-buffer edge artefacts at certain `res_pct` values.
+* **NativeFG (`fg_probe=1`):** Installs the guarded runtime and upscaler/VideoOut hooks, registers a third output buffer, dispatches the embedded Oberon compute shader using game motion-vector data, and paces generated flips with GPU-fence and queue-state checks. It is opt-in and experimental.
 * **Weather fix (`weather_fix=1`):** Uses ZiZc3's story-aware Weather fix v3.3 for `PPSA38500` AppVer `01.002.001`. It installs a 506-byte routine and one hook after preflighting both original-byte signatures; writes are read back and touched sites are rolled back if installation fails.
 * **Startup / camera patches (`skip_intro`, `first_person`):** Optional ZiZc3 patches for `PPSA38500` AppVer `01.002.001`. `skip_intro=1` skips the Rockstar logo movie; `first_person=1` enables R3 + D-pad Right to toggle first/third person on foot. Both default to `0` and use exact-byte preflight, readback, and rollback.
 * **Visual fixes (`no_vignette`, `no_depth_of_field`, `no_lens_flare`):** Optional ZiZc3 patches for `PPSA38500` AppVer `01.002.001`. Each option is an independent exact-byte group; unknown or mixed memory states are refused, and every write is checked by readback. All three default to `0` (off).
@@ -179,8 +195,3 @@ Every code push builds the payload via [`.github/workflows/build.yml`](.github/w
 * **Criminai** — additional `fwTimer` / region offsets referenced from the XML patch.
 * **[ZiZc3](https://github.com/ZiZc3/VI-Patch)** — story-aware Weather fix v3.3, first-person camera toggle, skip-intro-logo patch, and visual patch groups for GTA VI `PPSA38500` AppVer `01.002.001`.
 * **[Eizovoid](https://github.com/Eizovoid/gta-vi-ps5-patches)** — root-cause lead for the `CE-108255-1` close-game error (reimplemented here as a full `SPACECHECK00.dat` probe bypass).
-
-
-## Upstream v1.20 audit note
-
-This branch selectively carries the upstream v1.20 live MotionBlur global update and lower-overhead process polling while retaining Experimental-only guarded weather, visual-effect, and SITE1 cadence patches. The upstream automatic HDMI 120 Hz `refresh_hz=auto` GOT hook is **not enabled** in this branch: its fixed code-cave, RELRO, GOT, and status-memory assumptions have not been validated against the expanded page-array reservation used here. The existing manual `refresh_hz=60|120` behavior remains unchanged and still requires an externally negotiated 120 Hz output when set to 120.
