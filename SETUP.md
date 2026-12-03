@@ -1,7 +1,5 @@
 # Configuration Guide (`fps.txt`)
 
-> **v1.21-exp1 note:** automatic HDMI 120 Hz negotiation from upstream v1.20 is intentionally not active in this experimental branch. Keep using the documented manual `refresh_hz=60|120` setting and the external 120 Hz workflow where applicable.
-
 On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` with inline comments for every option. You can edit it anytime over FTP without rebuilding (out-of-range values are logged and fall back to their defaults).
 
 > **Not sure what to pick?** See **[SETTINGS.md](SETTINGS.md)** for ready-to-use presets for **PS5 Fat/Slim** & **PS5 Pro** and how to combine `output_res` with `res_pct`.
@@ -10,7 +8,6 @@ On first run, the payload automatically creates `/data/gtavi-unlockfps/fps.txt` 
 
 ```ini
 fps=60
-fwtimer_floor_mode=0
 res_pct=50
 refresh_hz=60
 site1_swapchain_cadence_120=0
@@ -35,6 +32,7 @@ low_volumetric=0
 lod_scale=0
 low_bvh=0
 base_highres=0
+fg_probe=0
 close_fix=1
 daemon=0
 ```
@@ -45,12 +43,32 @@ daemon=0
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` leaves the game's native FPS cap; nonzero values set the target framerate cap. fwTimer is controlled separately by `fwtimer_floor_mode`. On a **60 Hz** TV: `30` locks to 30 FPS, `60` unlocks up to 60 FPS. On a **120 Hz** TV (with `refresh_hz=120`), you can also lock to `40` FPS or go above 60. |
-| **`fwtimer_floor_mode`** | `0` / `30` | `0` | Independent of `fps`: `0` keeps the established `1/3000 s` timestep path; `30` applies the experimental `1/30 s` (`33.333 ms`) fwTimer floor for testing 30 Hz frame pacing. It can be combined with `fps=0`. |
+| **`fps`** | `0` (stock), `30`–`120` | `60` | `0` keeps the game's native FPS cap; `30`–`120` sets the target cap. Independently of this setting, the payload patches the guarded `fwTimer` minimum/target floor to `1/3000 s` (`0x39aec33e`), including when `fps=0`. On a **60 Hz** TV, `30` locks to 30 FPS and `60` unlocks up to 60 FPS. On a **120 Hz** TV with `refresh_hz=120`, `40` FPS and higher targets are available. |
 | **`res_pct`** | `0`, or `25`–`100` | `50` | Internal rendering resolution (% of output). Lower = higher FPS, higher = sharper image. `50` = 1080p (default), `0` = game default. |
 | **`refresh_hz`** | `60` / `120` | `60` | Match your console's output refresh rate. Keep `60` on normal TVs; set **`120`** only if you force 120 Hz via [ps-patch-system](https://github.com/illusionyy/ps-patch-system) *(using `120` on a 60 Hz TV will cut FPS in half)*. |
 | **`output_res`** | `0` / `1440` / `1080` | `0` | *(Experimental)* Changes the game's output resolution (`0` = 4K, `1440` = 1440p, `1080` = 1080p) instead of upscaling to 4K. Useful for 1080p/1440p monitors or extra FPS. |
 | **`motion_blur`** | `0` / `1` | `1` | `1` = game default; `0` = disables motion blur for a noticeably sharper image in motion (especially at `res_pct=50`) plus a small GPU savings. |
+
+## 2. Native Frame Generation (Experimental)
+
+| Option | Values | Default | What it does |
+| --- | --- | --- | --- |
+| **`fg_probe`** | `0` / `1` | `0` | Enables the experimental native PS5 GPU frame-generation runtime. Intended presentation modes are 30→60 FPS and 40→80 FPS; these are targets, not guaranteed output rates. |
+
+Keep `fg_probe=0` unless you are deliberately testing NativeFG. When enabled:
+
+- The payload hooks the game's TAA2U/PSSR execution and VideoOut buffer/flip path, then uses game motion-vector data with the embedded PS5 Oberon (`gfx1013`) compute shader to generate an intermediate frame.
+- It registers a third VideoOut buffer and uses GPU-completion fencing, paced presentation, and queue-state checks to avoid presenting generated frames when the real-frame queue is not ready.
+- The runtime has shader paths for 4K, 1440p, and 1080p output.
+- It allocates a 32 MB direct-memory output buffer and reserves 64 MB of main-pool headroom. The payload verifies the pool reservation before installing the NativeFG runtime.
+- Load the payload before starting GTAVI so the reservation and hooks can be installed before the relevant game allocations and rendering work.
+- NativeFG is build-specific and experimental. The required upscaler hooks must verify before NativeFG is marked active. If the installer cannot verify safe recovery from a partial hook installation, the payload leaves GTAVI stopped rather than continuing with an unsafe hook state.
+
+NativeFG does not modify game files on disk. A successful payload load or hook installation does not guarantee artifact-free generated frames or a stable target frame rate in every scene.
+
+---
+
+## 3. PS5 Pro Options
 
 ### `res_pct` Reference Values (4K Output)
 
@@ -78,7 +96,7 @@ daemon=0
 
 ---
 
-## 3. Performance & Graphics Tweaks *(Experimental)*
+## 4. Performance & Graphics Tweaks *(Experimental)*
 
 All options below default to **`0` (stock)** and require loading the payload **before** starting GTAVI:
 
@@ -97,7 +115,7 @@ All options below default to **`0` (stock)** and require loading the payload **b
 
 ---
 
-## 4. Stability & Behavior
+## 5. Stability & Behavior
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
@@ -106,7 +124,7 @@ All options below default to **`0` (stock)** and require loading the payload **b
 
 ---
 
-## 5. Experimental Fork-Specific Options
+## 6. Experimental Fork-Specific Options
 
 These options are retained from the Experimental fork and are not part of the upstream v1.18 baseline:
 
