@@ -1,0 +1,4 @@
+CI trigger marker only.
+This file has no runtime effect and does not modify NativeFG source.
+Build target: test/nativefg-queue-recovery-no-phase-align
+Source commit: 18cbde63e7191c00ae96f7660614fc4e97d50446
