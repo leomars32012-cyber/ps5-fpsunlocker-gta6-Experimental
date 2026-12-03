@@ -35,7 +35,7 @@ The repository includes an optional **native PS5 GPU frame-generation** implemen
 - **Presentation and recovery:** uses a third VideoOut buffer, GPU completion fencing, paced presentation, and queue-aware recovery checks to avoid submitting generated frames when the real-frame queue is too far behind.
 - **Output sizes:** the shader has paths for 4K (`3840×2160`), 1440p (`2560×1440`), and 1080p (`1920×1080`) output.
 - **Memory and timing:** enabling NativeFG adds a dedicated direct-memory allocation and a main-pool reservation. Load the payload before launching the game so the reservation and hooks can be installed before the relevant allocations and rendering work.
-- **Guards:** installation checks expected game/import state, requires a clean executable cave, and verifies writes and hooks by readback. If required upscaler hooks do not verify, NativeFG is disabled for that session. If hook recovery cannot be verified as safe, the payload deliberately leaves GTAVI stopped rather than allowing execution through a partial hook set.
+- **Guards:** installation checks expected game/import state, requires a clean executable cave, and verifies writes and hooks by readback. Both TAA2U and PSSR upscaler hook checks must pass before the payload marks NativeFG fully verified; a mismatch is logged. If the installer cannot verify recovery from a partial hook installation, the payload deliberately leaves GTAVI stopped rather than allowing execution through an unsafe hook state.
 
 NativeFG is experimental and build-specific. Keep `fg_probe=0` unless you are intentionally testing it, and do not assume compatibility with a different GTA VI executable update. The payload does not modify the game's files on disk.
 
