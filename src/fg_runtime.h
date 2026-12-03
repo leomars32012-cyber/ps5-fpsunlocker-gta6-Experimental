@@ -58,7 +58,7 @@ struct fg_rt_syms {
 _Static_assert(sizeof(struct fg_rt_syms) == 1184, "fg_rt_syms must be 1184 bytes");
 
 /* Writable live telemetry & cross-thread state stored in the reserved relocation region.
- * 328 bytes; safe to be zero-initialized by the installer before hooks are enabled. */
+ * 360 bytes; safe to be zero-initialized by the installer before hooks are enabled. */
 struct fg_rt_ctx {
     uint32_t flip_count;       /* +0x00 */
     uint32_t last_flip_mode;   /* +0x04 */
@@ -115,5 +115,13 @@ struct fg_rt_ctx {
     uint32_t last_pacer_fence;     /* +0x138: GPU fence value at presentation decision */
     uint32_t last_pacer_seq;       /* +0x13c: FG sequence at presentation decision */
     uint32_t skip_agc_submit;      /* +0x140: AGC async compute submission returned an error */
+    uint32_t pacer_poll_ok;        /* +0x148: successful GetFlipStatus polls in pacer thread */
+    uint32_t pacer_poll_err;       /* +0x14c: failed GetFlipStatus polls in pacer thread */
+    uint32_t pacer_buf2;           /* +0x150: pacer polls observing current buffer 2 */
+    uint32_t pacer_buf01;          /* +0x154: pacer polls observing current game buffer 0/1 */
+    uint32_t pacer_buf_other;      /* +0x158: pacer polls observing any other current buffer */
+    uint32_t fg_present_confirmed; /* +0x15c: accepted FG flip later observed as current buffer 2 */
+    uint32_t fg_present_superseded;/* +0x160: accepted FG flip not observed before a newer accepted flip */
+    uint32_t fg_present_waiting;   /* +0x164: one accepted FG flip awaiting buffer-2 observation */
 };
-_Static_assert(sizeof(struct fg_rt_ctx) == 328, "fg_rt_ctx must be 328 bytes");
+_Static_assert(sizeof(struct fg_rt_ctx) == 360, "fg_rt_ctx must be 360 bytes");
