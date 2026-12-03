@@ -302,10 +302,18 @@ static void *fg_pace_thread(void *arg) {
                 __asm__ volatile("pause" ::: "memory");
         }
 
-        if (*fence >= seq && vo_h > 0) {
+        uint32_t fence_now = *fence;
+        __atomic_store_n(&c->last_pacer_pending, 0xffffffffu, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->last_pacer_cur_buf, -1, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->last_pacer_late, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->last_pacer_flip_st_rc, -1, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->last_pacer_fence, fence_now, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->last_pacer_seq, seq, __ATOMIC_RELAXED);
+        if (fence_now >= seq && vo_h > 0) {
             const volatile uint32_t *dt_cur = (const volatile uint32_t *)(uintptr_t)(
                 c->fg_buf_va + 0x01fe0000ull + ((seq & 1u) ? 0x0600ull : 0x0500ull));
             if (dt_cur[34] == 0u) {
+                __atomic_fetch_add(&c->skip_velocity, 1u, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
                 continue;
             }
@@ -313,18 +321,25 @@ static void *fg_pace_thread(void *arg) {
             uint64_t min_gap = (uint64_t)(frame_us / 2u);
             if (last_fg_flip_us && now_flip > last_fg_flip_us &&
                 (now_flip - last_fg_flip_us) < min_gap) {
+                __atomic_fetch_add(&c->skip_min_gap, 1u, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
                 continue;
             }
             uint64_t st[16];
             int i;
+            int32_t fst_rc;
             for (i = 0; i < 16; i++) st[i] = 0;
-            if (get_fst(vo_h, st) == 0) {
+            fst_rc = get_fst(vo_h, st);
+            __atomic_store_n(&c->last_pacer_flip_st_rc, fst_rc, __ATOMIC_RELAXED);
+            if (fst_rc == 0) {
                 int cb = (int)(st[7] & 0xffffffffu);
                 uint32_t pending = (uint32_t)(st[6] >> 32);
                 /* Strict monotonic guard: never flip (N-1)+0.5 if real frame N already landed */
                 int late = ((cb == 0 || cb == 1) && base_real_ts && st[1] > base_real_ts);
                 uint32_t max_pending = is_60hz ? 0u : 1u;
+                __atomic_store_n(&c->last_pacer_cur_buf, cb, __ATOMIC_RELAXED);
+                __atomic_store_n(&c->last_pacer_pending, pending, __ATOMIC_RELAXED);
+                __atomic_store_n(&c->last_pacer_late, (uint32_t)late, __ATOMIC_RELAXED);
                 if (!late && pending <= max_pending) {
                     int32_t rc = sub_flip(vo_h, 2, 1, flip_arg);
                     __atomic_store_n(&c->test_flip_rc, rc, __ATOMIC_RELAXED);
@@ -332,13 +347,25 @@ static void *fg_pace_thread(void *arg) {
                         __atomic_fetch_add(&c->fg_flip_cnt, 1u, __ATOMIC_RELAXED);
                         last_fg_flip_us = now_flip;
                     } else {
+                        __atomic_fetch_add(&c->skip_submit_rc, 1u, __ATOMIC_RELAXED);
                         __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
                     }
+                } else if (late) {
+                    __atomic_fetch_add(&c->skip_late, 1u, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
                 } else {
+                    __atomic_fetch_add(&c->skip_queue, 1u, __ATOMIC_RELAXED);
                     __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
                 }
+            } else {
+                __atomic_fetch_add(&c->skip_flip_status, 1u, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
             }
         } else {
+            if (fence_now < seq)
+                __atomic_fetch_add(&c->skip_gpu_fence, 1u, __ATOMIC_RELAXED);
+            else
+                __atomic_fetch_add(&c->skip_no_videoout, 1u, __ATOMIC_RELAXED);
             __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
         }
     }
@@ -410,6 +437,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
             spins++;
         }
         if (*fence < seq - 2u) {
+            __atomic_fetch_add(&c->skip_ring_fence, 1u, __ATOMIC_RELAXED);
             __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
             return;
         }
@@ -540,6 +568,9 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         c->pending_flip_arg = flip_arg;
         c->pending_base_ts = base_real_ts;
         __atomic_store_n(&c->pending_seq, seq, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_add(&c->skip_agc_submit, 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
     }
 }
 
@@ -628,6 +659,7 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
                 if (!__atomic_load_n(&c->pace_started, __ATOMIC_RELAXED) || base_real_ts != 0ull) {
                     submit_fg_job(s, c, now, cur_buf, (int64_t)st[3], base_real_ts);
                 } else {
+                    __atomic_fetch_add(&c->skip_no_base_ts, 1u, __ATOMIC_RELAXED);
                     __atomic_fetch_add(&c->fg_skip_cnt, 1u, __ATOMIC_RELAXED);
                 }
             }
