@@ -586,11 +586,15 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
             now = get_time();
         if (c->flip_st_rc == 0) {
             uint64_t base_real_ts = 0ull;
-            q_entry = (uint32_t)(st[6] >> 32);
-            q_snapshot_valid = 1;
             for (i = 0; i < 8; i++)
                 c->flip_st_raw[i] = st[i];
             int cur_buf = (int)(st[7] & 0xffffffffu);
+            /* Only buf[0]/buf[1] proves the pending queue entry is a real game
+             * frame. If buf[2] is current, it may be our prior generated flip. */
+            if (cur_buf == 0 || cur_buf == 1) {
+                q_entry = (uint32_t)(st[6] >> 32);
+                q_snapshot_valid = 1;
+            }
             if (cur_buf == 2) {
                 c->saw_buf2++;
             } else if (cur_buf == 0 || cur_buf == 1) {
