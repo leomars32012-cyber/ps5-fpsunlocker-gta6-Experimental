@@ -125,7 +125,7 @@ pro_highres=1
 fps=0
 ```
 
-The fwTimer patch is independent of this setting. The payload still applies its established `1/3000 s` timestep floor and updates the live timer globals when the guarded code sites match. There is no `fwtimer_floor_mode` configuration option in the current build; do not add one. Setting `fps=0` does not disable the fwTimer patches or live timer-global writes.
+The fwTimer patch is independent of this setting. The payload still applies its established `1/3000 s` timestep floor and updates the live timer globals when the guarded code sites match. The current build has no alternate fwTimer floor selector; do not add an extra selector. Setting `fps=0` does not disable the fwTimer patches or live timer-global writes.
 
 ## Native Frame Generation (Experimental)
 
