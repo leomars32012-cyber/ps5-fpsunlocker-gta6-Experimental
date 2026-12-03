@@ -101,7 +101,8 @@ static inline void fill_swap_tsharp(volatile uint32_t *t, uint64_t va,
     t[7] = 0u;
 }
 
-static void pace_game_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c, uint64_t *now_io) {
+static void pace_game_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c, uint64_t *now_io,
+                            uint32_t q_entry, int q_snapshot_valid) {
     uint64_t now = *now_io;
     uint32_t target_us = target_frame_us(c);
     if (!__atomic_load_n(&c->pace_started, __ATOMIC_ACQUIRE) ||
@@ -110,8 +111,14 @@ static void pace_game_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c, uin
         return;
     fn_usleep_t do_usleep = (fn_usleep_t)(uintptr_t)s->fn_usleep;
     fn_proc_time_us_t get_time = (fn_proc_time_us_t)(uintptr_t)s->fn_proc_time_us;
+    fn_get_flip_st_t get_fst = (fn_get_flip_st_t)(uintptr_t)s->fn_get_flip_st;
+    int32_t vo_h = __atomic_load_n(&c->vo_handle, __ATOMIC_RELAXED);
+    volatile uint32_t *drain_state = c->fg_buf_va
+        ? (volatile uint32_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0104ull) : 0;
+    uint64_t pre_sleep_dt = (now >= c->last_exec_us)
+        ? (now - c->last_exec_us) : UINT64_MAX;
     uint64_t next_us = c->last_exec_us + (uint64_t)target_us;
-    if (now >= next_us || (next_us - now) > 50000ull)
+    if (now < next_us && (next_us - now) > 50000ull)
         return;
     while (now < next_us) {
         uint64_t rem = next_us - now;
@@ -122,6 +129,61 @@ static void pace_game_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c, uin
         else
             __asm__ volatile("pause" ::: "memory");
         now = get_time();
+    }
+
+    /* Queue-aware recovery is deliberately gated by the pre-submit snapshot:
+     * q_entry>0 here identifies a pending real game frame, not our own buf[2].
+     * Never relax the pacer while the GPU has already exceeded the frame budget. */
+    if (drain_state) {
+        uint32_t state = *drain_state;
+        uint32_t cooldown = state & 0xffu;
+        uint32_t streak = (state >> 8) & 0xffu;
+        int was_cooling = cooldown != 0u;
+        if (cooldown) {
+            cooldown--;
+            if (!cooldown)
+                streak = 0u;
+        }
+        if (!q_snapshot_valid || q_entry == 0u) {
+            streak = 0u;
+        } else if (!was_cooling && cooldown == 0u && pre_sleep_dt < 34000ull &&
+                   vo_h > 0 && get_fst) {
+            uint64_t drain_deadline = next_us + 8500ull;
+            int poll_valid = 0;
+            int drained = 0;
+            while (now < drain_deadline) {
+                uint64_t st[16];
+                int i;
+                for (i = 0; i < 16; i++) st[i] = 0;
+                if (get_fst(vo_h, st) != 0)
+                    break;
+                poll_valid = 1;
+                if ((uint32_t)(st[6] >> 32) == 0u) {
+                    drained = 1;
+                    break;
+                }
+                now = get_time();
+                if (now >= drain_deadline)
+                    break;
+                do_usleep(250u);
+                now = get_time();
+            }
+            if (drained) {
+                streak = 0u;
+            } else if (poll_valid) {
+                if (streak < 0xffu)
+                    streak++;
+                if (streak >= 2u) {
+                    cooldown = 12u;
+                    streak = 0u;
+                }
+            } else {
+                streak = 0u;
+            }
+        } else if (pre_sleep_dt >= 34000ull) {
+            streak = 0u;
+        }
+        *drain_state = (cooldown & 0xffu) | ((streak & 0xffu) << 8);
     }
     *now_io = now;
 }
@@ -308,6 +370,7 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
         void *thr = 0;
         fence = (volatile uint32_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0100ull);
         *fence = 0u;
+        *(volatile uint32_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0104ull) = 0u;
         if (s->shader_size > 0u && s->shader_size <= sizeof(s->shader_code)) {
             volatile uint8_t *sh_dst = (volatile uint8_t *)(uintptr_t)(c->fg_buf_va + 0x01fe0800ull);
             uint32_t j;
@@ -483,6 +546,8 @@ static void submit_fg_job(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
 static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *c,
                                   uint32_t mode, void *params) {
     uint64_t now = 0;
+    uint32_t q_entry = 0u;
+    int q_snapshot_valid = 0;
     fn_proc_time_us_t get_time = (fn_proc_time_us_t)(uintptr_t)s->fn_proc_time_us;
     fn_get_flip_st_t get_fst = (fn_get_flip_st_t)(uintptr_t)s->fn_get_flip_st;
     fn_usleep_t do_usleep = (fn_usleep_t)(uintptr_t)s->fn_usleep;
@@ -521,6 +586,8 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
             now = get_time();
         if (c->flip_st_rc == 0) {
             uint64_t base_real_ts = 0ull;
+            q_entry = (uint32_t)(st[6] >> 32);
+            q_snapshot_valid = 1;
             for (i = 0; i < 8; i++)
                 c->flip_st_raw[i] = st[i];
             int cur_buf = (int)(st[7] & 0xffffffffu);
@@ -565,7 +632,7 @@ static void record_upscaler_frame(const struct fg_rt_syms *s, struct fg_rt_ctx *
 
     if (get_time) {
         now = get_time();
-        pace_game_frame(s, c, &now);
+        pace_game_frame(s, c, &now, q_entry, q_snapshot_valid);
         if (c->last_exec_us && now > c->last_exec_us) {
             uint32_t dt = (uint32_t)(now - c->last_exec_us);
             uint32_t prev_avg = __atomic_load_n(&c->avg_dt_us, __ATOMIC_RELAXED);
