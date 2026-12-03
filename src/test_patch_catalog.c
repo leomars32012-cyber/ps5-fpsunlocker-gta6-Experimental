@@ -45,23 +45,33 @@ int main(void) {
         fprintf(stderr, "FPS unlock-mode validation failed\n");
         return 1;
     }
-    g_target_fps = 0u;
-    g_fwtimer_floor_mode = 30u;
-    if (!fps_stock_mode() || fwtimer_floor_bits() != 0x3d088889u || fwtimer_timestep_divisor() != 30u) {
-        fprintf(stderr, "Independent 30 Hz fwTimer mode with native FPS cap validation failed\n");
-        return 1;
+    /* Upstream fwTimer behavior is fixed at 1/3000s and independent of FPS cap. */
+    {
+        struct patch_bundle b;
+        static const uint8_t timestep_patch[6] = {0xb8,0xb8,0x0b,0x00,0x00,0x90};
+        static const uint8_t timestep2_patch[8] = {
+            0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90
+        };
+        g_target_fps = 0u;
+        build_patches(&b);
+        if (!fps_stock_mode() ||
+            b.timestep.rva != TIMESTEP_RVA || b.timestep.len != TIMESTEP_LEN ||
+            memcmp(b.timestep.patch, timestep_patch, sizeof(timestep_patch)) ||
+            b.timestep2.rva != TIMESTEP2_RVA || b.timestep2.len != TIMESTEP2_LEN ||
+            memcmp(b.timestep2.patch, timestep2_patch, sizeof(timestep2_patch))) {
+            fprintf(stderr, "Fixed upstream fwTimer patch validation failed in FPS stock mode\\n");
+            return 1;
+        }
+        g_target_fps = 60u;
+        build_patches(&b);
+        if (fps_stock_mode() ||
+            memcmp(b.timestep.patch, timestep_patch, sizeof(timestep_patch)) ||
+            memcmp(b.timestep2.patch, timestep2_patch, sizeof(timestep2_patch))) {
+            fprintf(stderr, "fwTimer floor must remain fixed when custom FPS cap is enabled\\n");
+            return 1;
+        }
+        g_target_fps = DEFAULT_FPS;
     }
-    g_target_fps = 60u;
-    if (fps_stock_mode() || fwtimer_floor_bits() != 0x3d088889u || fwtimer_timestep_divisor() != 30u) {
-        fprintf(stderr, "Independent 30 Hz fwTimer mode with custom FPS cap validation failed\n");
-        return 1;
-    }
-    g_fwtimer_floor_mode = 0u;
-    if (fwtimer_floor_bits() != 0x39aec33eu || fwtimer_timestep_divisor() != 3000u) {
-        fprintf(stderr, "Default fwTimer mode regression validation failed\n");
-        return 1;
-    }
-    g_target_fps = DEFAULT_FPS;
 
     if (sizeof(WEATHER_FIX_SITES) / sizeof(WEATHER_FIX_SITES[0]) != 2 ||
         !validate_group(WEATHER_FIX_SITES, 2) ||
