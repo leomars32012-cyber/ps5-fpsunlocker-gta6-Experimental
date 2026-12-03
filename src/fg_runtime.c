@@ -61,6 +61,26 @@ static inline struct fg_rt_ctx *fg_ctx(void) {
     return (struct fg_rt_ctx *)(fg_base() + (uint64_t)FG_RT_CTX_RVA);
 }
 
+/* Pacer-only presentation telemetry: SubmitFlip success is not presentation proof. */
+static inline void fg_track_pacer_status(struct fg_rt_ctx *c, int32_t rc,
+                                         const uint64_t *st) {
+    if (rc != 0) {
+        __atomic_fetch_add(&c->pacer_poll_err, 1u, __ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_fetch_add(&c->pacer_poll_ok, 1u, __ATOMIC_RELAXED);
+    uint32_t cb = (uint32_t)st[7];
+    if (cb == 2u) {
+        __atomic_fetch_add(&c->pacer_buf2, 1u, __ATOMIC_RELAXED);
+        if (__atomic_exchange_n(&c->fg_present_waiting, 0u, __ATOMIC_ACQ_REL))
+            __atomic_fetch_add(&c->fg_present_confirmed, 1u, __ATOMIC_RELAXED);
+    } else if (cb == 0u || cb == 1u) {
+        __atomic_fetch_add(&c->pacer_buf01, 1u, __ATOMIC_RELAXED);
+    } else {
+        __atomic_fetch_add(&c->pacer_buf_other, 1u, __ATOMIC_RELAXED);
+    }
+}
+
 static inline uint64_t read_rage_gpu_ctx(void) {
     uint64_t tls_base = 0;
     __asm__("movq %%fs:0, %0" : "=r"(tls_base));
@@ -209,7 +229,9 @@ static void *fg_pace_thread(void *arg) {
                 uint64_t st0[16];
                 int k;
                 for (k = 0; k < 16; k++) st0[k] = 0;
-                if (get_fst(vo_h, st0) == 0) {
+                int32_t poll_rc = get_fst(vo_h, st0);
+                fg_track_pacer_status(c, poll_rc, st0);
+                if (poll_rc == 0) {
                     int cb0 = (int)(st0[7] & 0xffffffffu);
                     if (cb0 == 0 || cb0 == 1) {
                         __atomic_store_n(&c->last_real_buf, (uint32_t)cb0, __ATOMIC_RELAXED);
@@ -264,7 +286,9 @@ static void *fg_pace_thread(void *arg) {
                 int k;
                 for (k = 0; k < 16; k++) st0[k] = 0;
                 last_fst_poll_us = now;
-                if (get_fst(vo_h, st0) == 0) {
+                int32_t poll_rc = get_fst(vo_h, st0);
+                fg_track_pacer_status(c, poll_rc, st0);
+                if (poll_rc == 0) {
                     int cb0 = (int)(st0[7] & 0xffffffffu);
                     cur_pending = (uint32_t)(st0[6] >> 32);
                     if (cb0 == 0 || cb0 == 1) {
@@ -330,6 +354,7 @@ static void *fg_pace_thread(void *arg) {
             int32_t fst_rc;
             for (i = 0; i < 16; i++) st[i] = 0;
             fst_rc = get_fst(vo_h, st);
+            fg_track_pacer_status(c, fst_rc, st);
             __atomic_store_n(&c->last_pacer_flip_st_rc, fst_rc, __ATOMIC_RELAXED);
             if (fst_rc == 0) {
                 int cb = (int)(st[7] & 0xffffffffu);
@@ -345,6 +370,9 @@ static void *fg_pace_thread(void *arg) {
                     __atomic_store_n(&c->test_flip_rc, rc, __ATOMIC_RELAXED);
                     if (rc == 0) {
                         __atomic_fetch_add(&c->fg_flip_cnt, 1u, __ATOMIC_RELAXED);
+                        if (__atomic_load_n(&c->fg_present_waiting, __ATOMIC_RELAXED))
+                            __atomic_fetch_add(&c->fg_present_superseded, 1u, __ATOMIC_RELAXED);
+                        __atomic_store_n(&c->fg_present_waiting, 1u, __ATOMIC_RELEASE);
                         last_fg_flip_us = now_flip;
                     } else {
                         __atomic_fetch_add(&c->skip_submit_rc, 1u, __ATOMIC_RELAXED);
