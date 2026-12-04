@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <TitleID>
+    <ID>PPSA38500</ID>
+  </TitleID>
+
+  <!--
+    GTA VI / AGC FPS Unlocker option pack for Sword's XML importer.
+    Source mapping: leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental
+    branch: feature/native-frame-generation-v1.30
+    Target: PPSA38500, AppVer 01.002.001, eboot.bin.
+
+    IMPORTANT:
+    - Each Metadata entry appears as a separate user XML patch in Sword.
+    - Entries are NOT enabled by importing this file. Enable each desired item
+      in Sword: Overlay & patches > Your XML patches.
+    - These are fixed-byte graphics/game options only; they are not a full
+      replacement for fps.txt or the runtime unlocker.
+    - Deliberately excluded: res_pct/TAA2U scaling (Sword protects the TAA2U
+      code range used by its motion-vector/frame-generation path), base_highres
+      (dynamic heap + pool management), fwtimer_floor_mode (code + live RAM
+      timing globals), FPS/refresh management (Sword has its own game patches),
+      Weather fix (Sword currently blocks this known-crash patch), and runtime
+      daemon behavior. Do not combine the FPS unlocker's runtime patcher with
+      Sword's equivalent timing/presentation patches.
+    - Settings already supplied by Sword are not duplicated: motion blur off,
+      skip intro, close-game fix, GPU-memory -1 GiB and FPS modes.
+    - `lod_scale=100` and `particle_density_pct=100` are neutral 1.0 values;
+      the supplied configuration's other 0 values remain stock and are omitted.
+  -->
+
+  <Metadata Title="Grand Theft Auto VI" Name="First person" Note="Press R3 + D-pad Right to switch between first and third person." Author="ZiZc3" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x093692e0" Value="8b839800000080bbd4000000010f845b5ac5fb48837d80000f845a4dc5fb80bbd0000000000f854d4dc5fb6683bbd6000000000f853f4dc5fb8b0d41a30f0581e10024000081f9002400000f85274dc5fb8b0d2da30f0581e10024000081f9002400000f840f4dc5fb810d11a30f050024000085c00f84935bc5fb83f8020f85f44cc5fb48b9000000000200000048898b9800000031c0e9dc4cc5fb" />
+      <Line Type="bytes" Address="0x04fbe045" Value="e996b23a049090909090909090909090909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Low shadow map tier (1280)" Note="Optional FPS-unlocker graphics setting: lowers the DirectionalShadowQuality map tier to 1280. Fixed-byte patch; enable only when desired." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x04374417" Value="b80100000090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Faster soft shadows" Note="Optional FPS-unlocker graphics setting: applies the Tier 2 soft-shadow filter override at all three known writer sites. Enable only when desired." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x04374350" Value="31c090909090" />
+      <Line Type="bytes" Address="0x03330370" Value="31c090909090" />
+      <Line Type="bytes" Address="0x04466c42" Value="31c090909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Disable dynamic and LOD ray-traced shadows" Note="Optional FPS-unlocker graphics setting (low_shadows=3): disables RtDynamicShadows and RtLODLightShadows. This is separate from the shadow-map and soft-shadow options." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x045bc678" Value="b10090909090" />
+      <Line Type="bytes" Address="0x0332e07d" Value="b10090909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Reflection map 256 to 128" Note="Optional FPS-unlocker graphics setting: reduces the environment reflection-map resolution from 256 to 128." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x04373f11" Value="39c09090909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Low volumetric quality" Note="Optional FPS-unlocker graphics setting: forces VolumetricsRaymarchQuality and VolumetricsLightingQuality to Tier 0." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x043741b9" Value="31c090909090" />
+      <Line Type="bytes" Address="0x043741c5" Value="31c090909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Low ray-tracing BVH quality" Note="Optional FPS-unlocker graphics setting: forces BvhQuality to Tier 0." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0437444f" Value="31c090909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Disable Water Wave FFT" Note="Optional FPS-unlocker graphics setting (low_water=1): replaces the five-byte SHRX result with xor ecx,ecx and NOPs so the following store writes zero to the water FFT quality value." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0437424a" Value="31c9909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - SSAO samples 15 to 7" Note="Optional FPS-unlocker graphics setting (low_ssao=1): changes the complete SetSSAOQuality numerator instruction from 15 to 7; persists when graphics settings are reapplied." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x068e8d85" Value="b807000000" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Screen-space reflections Tier 1" Note="Optional FPS-unlocker graphics setting (low_sssr=1): forces Tier 1 SSSR instead of Tier 2." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x067344a2" Value="eb19909090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Remove driving and aiming vignette" Note="Optional visual setting (no_vignette=1): removes the vignette at the two identified sites." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x00e722af" Value="e9a400000090" />
+      <Line Type="bytes" Address="0x00e724cd" Value="e93101000090" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Disable depth of field" Note="Optional visual setting (no_depth_of_field=1): disables depth of field using the verified one-byte setting change." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x044252bb" Value="00" />
+    </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Disable lens flare" Note="Optional visual setting (no_lens_flare=1). WARNING: the source notes that the selected timecycle slot is shared by PhotoMode_LensFlaresMin and PhotoMode_BloomMin; bloom may also be affected." Author="leomars32012-cyber / AGC" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x00e727e9" Value="c5fa100577a34509e9f6070000909090909090909090" />
+      <Line Type="bytes" Address="0x00e72ff4" Value="94ade917" />
+      <Line Type="bytes" Address="0x00e7300e" Value="94ade917" />
+    </PatchList>
+  </Metadata>
+  <!--
+    Added for PPSA38500 AppVer 01.002.001 only:
+    No Dark Edges, Draw distance 75%, Draw distance 80%, and Freecam.
+    Draw-distance presets share one patch address; enable only one.
+    Unlock hidden settings and Third-person FOV are not included here:
+    VI-Patch implements them through payload-side menu/runtime functionality,
+    not as standalone entries in its PPSA38500.xml.
+  -->
+  <Metadata Title="the game" Name="AGC - No Dark Edges" Note="Removes dark shading at the top, bottom and sides of the screen. Separate from No Vignette; both can be enabled together." Author="OverkillLabs3" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+          <Line Type="bytes" Address="0x068b7466" Value="c5f81005e2767c03" />
+          <Line Type="bytes" Address="0x068b7481" Value="c5fa100557f77d03" />
+          <Line Type="bytes" Address="0x068b748f" Value="c5f8c60548f77d034c" />
+          <Line Type="bytes" Address="0x068b754b" Value="c5fa10058df67d03" />
+          <Line Type="bytes" Address="0x068b7559" Value="c5f8c6057ef67d034c" />
+        </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Draw distance 75%" Note="Sets draw distance to 75%. Mutually exclusive with AGC - Draw distance 80%; enable only one." Author="HSgod / EizoVoid" PatchVer="1.21" AppVer="01.002.001" AppElf="eboot.bin" ImageBase="0x00400000">
+    <PatchList>
+          <Line Type="bytes" Address="0x04373F47" Value="B80000403FC5F96EC08905B229820990" />
+        </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Draw distance 80%" Note="Sets draw distance to 80%. Mutually exclusive with AGC - Draw distance 75%; enable only one." Author="HSgod / EizoVoid" PatchVer="1.21" AppVer="01.002.001" AppElf="eboot.bin" ImageBase="0x00400000">
+    <PatchList>
+          <Line Type="bytes" Address="0x04373F47" Value="B8CDCC4C3FC5F96EC08905B229820990" />
+        </PatchList>
+  </Metadata>
+
+  <Metadata Title="the game" Name="AGC - Freecam" Note="R3 + D-pad Left toggles free camera. Left stick moves, right stick looks, R1/L1 move up/down, R2 speeds up, L2 slows down, D-pad Up/Down changes base speed. Character remains still while active." Author="SoftCastleCode" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+          <Line Type="bytes" Address="0x0936b000" Value="488d35f9cd8505488d3d22860f05ff4608448b4730448b4e04448946044489c025008400003d0084000075264489c825008400003d008400007417833601ff4668c7461401000000833e007405e862000000833e007518837e1400744b41f7c000840000750ec7461400000000eb39e87f000000c7473000000000c5f857c0c5f8114738c5f8114748c5f8114758c5f8114768c5f8114778c5f811873c040000c5f9d6874c040000488b3d999c0f05e9c6474affc5f81005e4b88b04c5f8114620c7462c00000000d905b2b88b04d9e0d905aeb88b04d9f3d95e18d905a7b88b04d9e8d9c1dcc8dee9d9e1d9fad9f3d95e1cc38b0527314505c4e1c22af841babd378635c441796ec2c4c14259f841bacdcccc3dc441796ec2c4c1425df8c5d057edc5fa107664c5f82ef5750b41ba00000040c4c1796ef2c5ca59f7c5ca594740c5fa104e18c5f25cc8c5fa114e18c5ca594744c5fa104e1cc5f25cc841ba0000c03fc441796ec2c4c1725dc841ba0000c0bfc441796ec2c4c1725fc8c5fa114e1cc5fa106660c5f82ee5750b41ba0000a040c4c1796ee24489c8f7d04421c0a9001000007404c5da58e4a900400000741041ba0000003fc441796ec2c4c15a59e041ba00000043c441796ec2c4c15a5de041ba0000803ec441796ec2c4c15a5fe0c5fa116660c5da59474c41ba00008040c441796ec2c4c279b9e0c5da594f4841ba6666663fc441796ec2c4c271bde0c5da59e741ba00000080c441796ecad9461cd9fbd95e70d95e74d94618d9fbd95e78d95e7cc5fa104670c5fa104e74c5fa105678c5fa105e7cc5fa115630c5fa115e34c7463800000000c7463c00000000c5e259f0c4c14857f1c5fa117640c5ea59f0c5fa117644c5fa114e48c7464c00000000c5e259f1c5fa117650c5ea59f1c4c14857f1c5fa117654c5fa114658c7465c00000000c5da59473cc4e27918c0c5da594f38c4e27918c9c5f8105620c4e279bc5640c4e271b85630c5fa104754c5fa5c4750c5fa59c4c5f8115620c5fa584628c5fa114628c35056488d350ccb8505ff460c833e000f84a3000000ff4610488b463048898580f1ffff8b4638898588f1ffff488b464048898590f1ffff8b4648898598f1ffff488b4650488985a0f1ffff8b46588985a8f1ffff488b4620488985b0f1ffff8b46288985b8f1ffff488b463048890512b68b048b4638890511b68b04488b46404889050eb68b048b464889050db68b04488b46504889050ab68b048b4658890509b68b04488b462048890506b68b048b4628890505b68b045e584c8db580f1ffffe9a2e7b0f7" />
+          <Line Type="bytes" Address="0x0880f873" Value="e988b7b5009090" />
+          <Line Type="bytes" Address="0x00e79b4c" Value="e99a174f089090" />
+        </PatchList>
+  </Metadata>
+</Patch>
